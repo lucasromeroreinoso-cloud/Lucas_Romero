@@ -1,5 +1,4 @@
 /** Preferencias locales (localStorage). Nada de esto sale del dispositivo. */
-import type { TtsEngine } from "../audio/tts";
 
 export type Sensitivity = "fast" | "balanced" | "patient";
 export type Mode = "auto" | "manual";
@@ -12,9 +11,11 @@ export interface Settings {
   /** Ajuste fino del silencio final (ms) sobre el perfil. */
   silenceOffsetMs: number;
   antiEchoMs: number;
-  ttsEngine: TtsEngine;
-  /** Respaldo con voz neural de pago si falla la del iPhone. Desactivado por defecto. */
-  neuralFallback: boolean;
+  /**
+   * Ahorro de cuota gratuita: en modo automático no se envía la transcripción anticipada durante
+   * las pausas (una sola petición a Groq por intervención). Añade unas décimas de espera.
+   */
+  saveQuota: boolean;
   /** Suelta el micrófono mientras habla la app: más volumen en iOS y antieco total; añade ~0,3 s. */
   releaseMicWhileSpeaking: boolean;
   speechRate: number;
@@ -33,8 +34,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sensitivity: "balanced",
   silenceOffsetMs: 0,
   antiEchoMs: 350,
-  ttsEngine: "native",
-  neuralFallback: false,
+  saveQuota: true,
   releaseMicWhileSpeaking: false,
   speechRate: 1,
   volumeBoost: 1.4,
@@ -66,10 +66,25 @@ export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) };
+    return sanitizeSettings(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
+}
+
+/**
+ * Mezcla lo guardado con los valores por defecto aceptando solo claves conocidas y del tipo correcto.
+ * Así se descartan preferencias de versiones anteriores (p. ej. la antigua voz neural de pago).
+ */
+export function sanitizeSettings(raw: unknown): Settings {
+  const out: Settings = { ...DEFAULT_SETTINGS };
+  if (!raw || typeof raw !== "object") return out;
+  const src = raw as Record<string, unknown>;
+  const dst = out as unknown as Record<string, unknown>;
+  for (const k of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
+    if (k in src && typeof src[k] === typeof DEFAULT_SETTINGS[k]) dst[k] = src[k];
+  }
+  return out;
 }
 
 export function saveSettings(s: Settings): void {

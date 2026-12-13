@@ -1,54 +1,52 @@
-# TalkBridge — Auditoría técnica y arquitectura
+# TalkBridge Free — Arquitectura
 
-Revisión hecha el 12/12/2026 con la documentación oficial de OpenAI (developers.openai.com: guías de
-*Realtime transcription*, *Live translation*, *Speech to text*, *Text to speech*, referencia de la API,
-página de modelos y de precios). Lo que no aparecía en la documentación se indica como **no verificado**.
+Versión gratuita de uso personal. Revisada el 13/12/2026 con la documentación oficial de Groq
+(console.groq.com/docs: *Speech to Text*, *Structured Outputs*, *Reasoning*, *Rate limits*, *Models*).
+Lo que no aparece en esa documentación se indica como **no verificado**.
 
-## 1. Alternativas evaluadas
+## 1. Servicios
 
-| Opción | Lo que dice la documentación | Encaje con TalkBridge |
+| Pieza | Elección | Notas |
 |---|---|---|
-| **gpt-realtime-translate** (WebRTC/WebSocket, `/v1/realtime/translations`) | Traducción de voz en streaming. **Una sesión por dirección y por idioma de destino**; no documenta detección automática del idioma de origen. $0,034/min. | Para ES⇄EN haría falta mantener dos sesiones simultáneas con el mismo micrófono y decidir cuál reproducir. Sin turnos, sin texto intermedio para corregir, cobra por minuto aunque haya silencio. Descartada para la v1. |
-| **gpt-realtime-2.1 / -mini** (voz a voz) | Modelo conversacional de asistente; la propia guía dice que no es un modelo de traducción. | Riesgo de que conteste en lugar de traducir (el error que el requisito 11 prohíbe). Descartada. |
-| **gpt-live-transcribe** (Realtime, streaming) | Transcripción parcial mientras se habla. $0,017/min. La guía indica que **no admite `server_vad` ni `semantic_vad`**: hay que detectar el final en el cliente y enviar audio continuamente. | Da parciales, pero no devuelve el idioma detectado y obliga a una conexión persistente que se paga también en silencio. |
-| **gpt-transcribe** (`POST /v1/audio/transcriptions`) | Modelo recomendado para audio grabado. Acepta `languages` (lista de idiomas esperados) y `keywords`, y **devuelve `languages` con el idioma detectado** (lista vacía si no es fiable). | Elegida. Señal real de idioma del proveedor, una petición por intervención, nada de coste en silencio, compatible con funciones serverless de Vercel. 0,0045 $/min (ficha del modelo). |
-| `gpt-4o-transcribe`, `whisper-1`… | Obsoletos: cierre anunciado el 26/02/2027. | No se usan. |
-| **gpt-6-luna** (Responses API) | Modelo "más eficiente" para tareas de alto volumen. Razonamiento configurable desde `none`. $0,10 / $0,50 por millón de tokens. | Elegido para traducir: rápido, barato, con salida JSON estructurada. Alternativo configurable: `gpt-6.1-terra`. |
-| Voz nativa del iPhone (`speechSynthesis`) | API del navegador; voces es-ES y en-GB del sistema. | **Voz por defecto**: latencia casi nula, gratis, sin red. |
-| **gpt-4o-mini-tts** (`/v1/audio/speech`) | 13 voces (recomienda `marin`/`cedar`), formato `pcm` 24 kHz en streaming. **Obsoleto: cierre el 06/01/2027.** | De pago: desactivado por defecto; solo se habilita con `ENABLE_NEURAL_TTS=true`. |
-| Reconocimiento de voz de Safari (`webkitSpeechRecognition`) | Un único idioma por sesión; no identifica el idioma. | No cumple la detección bidireccional (requisito 06). Descartado. |
-| WebRTC | Ideal para sesiones Realtime. | No necesario con la arquitectura elegida (HTTP por intervención). |
-| Web Audio + **AudioWorklet** | Disponible en Safari iOS; se comprueba en tiempo de ejecución. | Usado para captura, remuestreo a 16 kHz y VAD. |
+| Voz → texto | Groq `whisper-large-v3-turbo` · `POST https://api.groq.com/openai/v1/audio/transcriptions` | WAV 16 kHz mono, `response_format=verbose_json`, `temperature=0`. Con idioma conocido (manual/corrección) se envían `language` (ISO-639-1) y `prompt` (≤224 tokens según Groq). El idioma detectado se lee del campo `language` de la respuesta. |
+| Traducción | Groq `openai/gpt-oss-20b` · `POST https://api.groq.com/openai/v1/chat/completions` | `response_format` JSON Schema con `strict: true` (Groq lo admite para gpt-oss-20b), `reasoning_effort: low`, `include_reasoning: false`, `temperature: 0`, `max_completion_tokens: 1024`. Si Groq devuelve 400 `json_validate_failed`, se aprovecha `failed_generation` sin hacer otra petición. |
+| Comprobación | `GET https://api.groq.com/openai/v1/models` | Solo catálogo: no genera tokens ni audio. |
+| Voz | `speechSynthesis` del iPhone (es-ES / en-GB) | Única voz. Gratis y sin red. |
+| Hosting | Vercel (Next.js 15) | Funciones Node. |
 
-## 2. Arquitectura elegida
+No hay ningún otro proveedor. `src/lib/server/groq.ts` define los dos modelos y los endpoints, y
+`fetchWithTimeout` rechaza cualquier destino que no sea `https://api.groq.com`. Se eliminó la ruta `/api/tts`
+y todo el código de voz neural de pago.
+
+### Cuota gratuita
+
+- Cada respuesta de Groq trae `x-ratelimit-remaining-requests` / `x-ratelimit-limit-requests`; el servidor las
+  reenvía y la app muestra lo que queda (Diagnóstico y aviso en pantalla cuando quedan ≤ 20).
+- HTTP 429 de Groq → la app **no reintenta**, se pausa y muestra el tiempo de espera (`retry-after` o el texto
+  «try again in…»). Si es la cuota diaria ofrece **Abrir Frases**; si es el límite por minuto, **Reanudar**.
+  Nunca se activa otro proveedor.
+- *Ahorro de cuota gratuita* (por defecto): en automático no se lanza la transcripción anticipada en las
+  pausas, así cada frase gasta exactamente 1 petición de Whisper + 1 de GPT-OSS (más algún reintento si hay un
+  error 5xx o de red).
+- **No verificado:** reportes de terceros (no la página oficial) indican que desde el 14/12/2026 el plan Free
+  pasa a 10 peticiones/min y 100/día por modelo.
+
+## 2. Flujo
 
 ```
-iPhone (Safari / PWA)                                   Vercel (Next.js)              OpenAI
+iPhone (Safari / PWA)                                   Vercel (Next.js)              Groq
 ┌──────────────────────────────────────────────┐
-│ Micrófono (eco/ruido/ganancia del sistema)    │
-│  → AudioWorklet 48→16 kHz, tramas 20 ms       │
-│  → VAD multi-señal + pre-roll 340 ms          │
-│  → pausa ≥55 % del umbral: WAV ───────────────┼──► /api/transcribe ─────► gpt-transcribe
-│     (transcripción anticipada)                │      (código acceso,        (languages: es,en)
-│  → umbral alcanzado: ¿frase incompleta?       │       límites)
-│     sí → prórroga · no → cerrar turno         │
-│  → texto + idioma ────────────────────────────┼──► /api/translate ──────► gpt-6-luna (JSON)
-│  → voz iPhone (o /api/tts en streaming) ──────┼──► /api/tts ────────────► gpt-4o-mini-tts
+│ Micrófono → AudioWorklet 48→16 kHz → VAD      │
+│  → fin de frase: WAV ─────────────────────────┼──► /api/transcribe ─────► whisper-large-v3-turbo
+│     (anticipada en pausas solo si se          │      (código acceso,
+│      desactiva «Ahorro de cuota»)             │       límites)
+│  → texto + idioma ────────────────────────────┼──► /api/translate ──────► openai/gpt-oss-20b (JSON)
+│  → voz del iPhone (speechSynthesis)           │
 │  → fin real del audio → margen antieco        │
 │  → limpieza del VAD → escuchar                │
 └──────────────────────────────────────────────┘
+/frases.html: página estática, sin API ni clave; sw-frases.js la guarda para usarla sin cobertura.
 ```
-
-**Por qué así:** cumple todos los P0 con la menor cantidad de piezas, funciona en las funciones serverless de
-Vercel (sin conexiones persistentes ni credenciales temporales), el silencio no cuesta nada y cada fase tiene
-eventos y tiempos medibles.
-
-**Latencia:** la transcripción se lanza de forma especulativa en cuanto el hablante hace una pausa (≈440 ms en
-*Equilibrado*); si no vuelve a hablar, ese resultado se reutiliza y el reconocimiento ya está hecho o casi
-cuando se confirma el final de frase. Si vuelve a hablar, la petición se cancela. En las pruebas con servidor
-simulado (350 ms de reconocimiento, 300 ms de traducción) el primer audio llegó a ~0,43 s del cierre del turno
-y ~1,2 s del final de la voz. Con la red real hay que medirlo en el iPhone (panel *Diagnóstico*); no es un
-resultado garantizado.
 
 ## 3. Máquina de estados
 
@@ -69,8 +67,8 @@ reproducción activa (`Speaker.stop()` antes de cada `play`).
    `track.getSettings()`.
 2. **Puerta de captura**: desde que se cierra un turno hasta que termina la reproducción, el audio del
    micrófono se descarta (no se guarda ni se envía).
-3. Fin de reproducción por **eventos reales**: `onend` + sondeo de `speechSynthesis.speaking` (voz nativa) o
-   `ended` de cada `AudioBufferSourceNode` (neural). Vigilantes de respaldo si no llegan.
+3. Fin de reproducción por **eventos reales**: `onend` + sondeo de `speechSynthesis.speaking`. Vigilante de
+   respaldo si no llegan.
 4. **Margen antieco** configurable (350 ms por defecto) y limpieza total del VAD y del pre-roll antes de reabrir.
 5. **Filtro de texto**: si lo reconocido coincide (≥60 %) con algo que la app acaba de decir (8 s), se descarta.
    Tres seguidos → pausa y aviso para bajar volumen o usar el modo manual.
@@ -81,8 +79,8 @@ reproducción activa (`Speaker.stop()` antes de cada `play`).
 VAD propio (`src/lib/audio/vad.ts`): energía frente a un suelo de ruido calibrado y adaptativo, proporción de
 energía en banda de voz (250–3500 Hz), tasa de cruces por cero, persistencia de inicio (3 de 5 tramas) y
 duración mínima vocalizada (160 ms) — un golpe, un soplido o una tos corta no generan peticiones; "Yes" o "Sí"
-sí pasan. Perfiles: Rápido 500 ms, Equilibrado 800 ms (defecto), Pausado 1300 ms, con ajuste fino. Si la
-transcripción anticipada indica frase incompleta ("quería saber…", termina en "si", "que", "and", "to"…) se
+sí pasan. Perfiles: Rápido 500 ms, Equilibrado 800 ms (defecto), Pausado 1300 ms, con ajuste fino. Con
+*Ahorro de cuota* desactivado, si la transcripción anticipada indica frase incompleta ("quería saber…", termina en "si", "que", "and", "to"…) se
 prorroga la espera (hasta 2 × 700 ms en Equilibrado). Intervenciones largas se segmentan en una pausa tras
 22 s (corte duro a 30 s).
 
@@ -95,24 +93,13 @@ al modo manual. Si falla la voz, la traducción queda en pantalla.
 
 ## 7. Limitaciones conocidas y puntos no verificados
 
-- **No probado todavía en un iPhone 13 Pro real.** Se ha probado de extremo a extremo en Chrome con micrófono
-  simulado y servidor simulado (ver `docs/PRUEBAS.md`). El comportamiento del altavoz con el micrófono activo
-  en iOS (volumen más bajo) debe comprobarse en el dispositivo; hay ajustes para corregirlo.
-- Formato de idiomas **resuelto**: el SDK oficial de OpenAI (openai-node, `addFormValue`) envía los arrays
-  multipart como `clave[]`; la app envía `languages[]` y `keywords[]` igual. Se mantiene un reintento de
-  seguridad sin esos campos si OpenAI devolviera 400.
-- El prompt de transcripción solo se envía cuando el idioma es conocido (la documentación pide que coincida
-  con el idioma del audio); en automático se usan `languages` + `keywords`.
-- `/api/health?deep=1` comprueba en OpenAI que cada modelo existe para tu clave (GET /v1/models/{id}, sin coste).
-- Voz neural (`gpt-4o-mini-tts`, de pago, cierre el 06/01/2027) **desactivada por defecto** en el servidor
-  (`ENABLE_NEURAL_TTS`) y en la app. Si la voz del iPhone falla, la traducción queda escrita.
-- Modo «Más volumen»: suelta el micrófono mientras habla para que iOS no use el modo llamada; la comprobación
-  inicial lo activa sola si el usuario dice que se oye bajo.
-- iOS no permite que una web siga escuchando con la pantalla bloqueada o en segundo plano: la app se pausa y
-  pide un toque al volver. *Screen Wake Lock* mantiene la pantalla encendida cuando está disponible.
-- No hay transcripción parcial palabra a palabra mientras se habla (solo en cada pausa).
-- El límite diario del servidor es por instancia; el tope estricto es el límite de gasto de OpenAI.
-- P2 no implementado en la v1: perfiles de conversación, frases sin conexión, idiomas adicionales,
-  personalización visual. Sí incluido: vocabulario técnico (se envía como `keywords` y glosario).
-- El documento de requisitos recibido estaba cortado en la sección 16 (paleta, "Turquesa #14…"); se ha
-  usado #14B8A6 como turquesa.
+- **No probado todavía en un iPhone 13 Pro real ni contra Groq con una clave real** (no se ha usado ninguna
+  clave durante el desarrollo). Lo verificado: pruebas automáticas, compilación y tipos en GitHub Actions.
+- Groq documenta el modo estricto para gpt-oss-20b, pero hay reportes públicos de errores 400
+  `json_validate_failed` ocasionales; por eso se aprovecha `failed_generation` y, si no sirve, se informa
+  «No he entendido la última frase».
+- La página de Groq no documenta el campo `language` en `verbose_json`; en la práctica Groq lo devuelve
+  («spanish», «english»). Si faltara, el idioma lo decide el traductor a partir del texto.
+- iOS no permite escuchar con la pantalla bloqueada o en segundo plano: la app se pausa y pide un toque al volver.
+- Modo «Más volumen»: suelta el micrófono mientras habla para que iOS no use el modo llamada.
+- El límite diario del servidor es por instancia; el tope real lo pone Groq (429), sin coste en el plan Free.

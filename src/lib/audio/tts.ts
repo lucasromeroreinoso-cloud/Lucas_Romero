@@ -1,20 +1,17 @@
 /**
- * Reproducción de traducciones. Solo puede existir UNA reproducción activa.
- * El final se determina con eventos reales del sistema de audio:
- *  - Voz nativa: eventos start/end de SpeechSynthesisUtterance + sondeo de speechSynthesis.speaking.
- *  - Voz neural: evento "ended" de los AudioBufferSourceNode programados.
- * Un vigilante (watchdog) recupera la sesión si esos eventos no llegan.
+ * Reproducción de traducciones con la voz nativa del iPhone (speechSynthesis de Safari).
+ * Gratis, sin red y sin ningún servicio externo. Solo puede existir UNA reproducción activa.
+ * El final se determina con eventos reales del sistema (start/end de SpeechSynthesisUtterance)
+ * más un sondeo de speechSynthesis.speaking. Un vigilante (watchdog) recupera la sesión si
+ * esos eventos no llegan.
  */
-import { pcm16ToFloat32 } from "./wav";
 import type { Lang } from "../shared/types";
 import { LANG_LOCALE } from "../shared/types";
 
-export type TtsEngine = "native" | "neural";
 export type EndReason = "event" | "poll" | "watchdog" | "aborted" | "error" | "nostart";
 
 export interface PlaybackResult {
   ok: boolean;
-  engine: TtsEngine;
   endReason: EndReason;
   /** performance.now() del primer audio audible (aprox.). */
   firstAudioAt: number | null;
@@ -83,10 +80,7 @@ export class Speaker {
   private outGain: GainNode | null = null;
   private comp: DynamicsCompressorNode | null = null;
 
-  constructor(
-    private getCtx: () => AudioContext | null,
-    private authHeaders: () => Record<string, string>,
-  ) {}
+  constructor(private getCtx: () => AudioContext | null) {}
 
   get busy(): boolean {
     return this.cancelCurrent !== null;
@@ -106,15 +100,16 @@ export class Speaker {
     }
   }
 
-  async play(text: string, lang: Lang, engine: TtsEngine, opts: PlayOptions): Promise<PlaybackResult> {
+  /** Reproduce con la voz del iPhone. */
+  async play(text: string, lang: Lang, opts: PlayOptions): Promise<PlaybackResult> {
     this.stop();
-    return engine === "native" ? this.playNative(text, lang, opts) : this.playNeural(text, lang, opts);
+    return this.playNative(text, lang, opts);
   }
 
   private playNative(text: string, lang: Lang, opts: PlayOptions): Promise<PlaybackResult> {
     return new Promise((resolve) => {
       if (!("speechSynthesis" in window)) {
-        resolve({ ok: false, engine: "native", endReason: "error", firstAudioAt: null });
+        resolve({ ok: false, endReason: "error", firstAudioAt: null });
         return;
       }
       const ss = window.speechSynthesis;
@@ -136,7 +131,7 @@ export class Speaker {
         done = true;
         clearInterval(poll);
         if (this.cancelCurrent === cancel) this.cancelCurrent = null;
-        resolve({ ok, engine: "native", endReason: reason, firstAudioAt: started });
+        resolve({ ok, endReason: reason, firstAudioAt: started });
       };
       const markStart = () => {
         if (started === null) {
@@ -201,127 +196,6 @@ export class Speaker {
     }
     this.outGain.gain.value = Math.max(0.5, Math.min(2.5, boost));
     return this.outGain;
-  }
-
-  private async playNeural(text: string, lang: Lang, opts: PlayOptions): Promise<PlaybackResult> {
-    const ctx = this.getCtx();
-    if (!ctx) return { ok: false, engine: "neural", endReason: "error", firstAudioAt: null };
-    if (ctx.state !== "running") {
-      try {
-        await ctx.resume();
-      } catch {
-        /* ignorar */
-      }
-    }
-    if (ctx.state !== "running") return { ok: false, engine: "neural", endReason: "error", firstAudioAt: null };
-
-    const abort = new AbortController();
-    const sources = new Set<AudioBufferSourceNode>();
-    let resolveFn: (r: PlaybackResult) => void = () => {};
-    const result = new Promise<PlaybackResult>((r) => (resolveFn = r));
-    let done = false;
-    let firstAudioAt: number | null = null;
-    let streamDone = false;
-    let lastEnd = 0;
-    let watchdog: ReturnType<typeof setInterval> | null = null;
-
-    const finish = (ok: boolean, reason: EndReason) => {
-      if (done) return;
-      done = true;
-      if (watchdog) clearInterval(watchdog);
-      abort.abort();
-      sources.forEach((s) => {
-        try {
-          s.onended = null;
-          s.stop();
-        } catch {
-          /* ignorar */
-        }
-      });
-      sources.clear();
-      if (this.cancelCurrent === cancel) this.cancelCurrent = null;
-      resolveFn({ ok, engine: "neural", endReason: reason, firstAudioAt });
-    };
-    const cancel = () => finish(true, "aborted");
-    this.cancelCurrent = cancel;
-
-    const out = this.ensureChain(ctx, opts.boost);
-    let nextTime = 0;
-    let pending: Float32Array[] = [];
-    let pendingLen = 0;
-    const RATE = 24000;
-
-    const flush = (force: boolean) => {
-      // Se acumulan ~120 ms (250 ms el primero) para evitar cortes con red irregular.
-      const min = nextTime === 0 ? RATE * 0.25 : RATE * 0.12;
-      if (pendingLen === 0 || (!force && pendingLen < min)) return;
-      const buf = ctx.createBuffer(1, pendingLen, RATE);
-      const ch = buf.getChannelData(0);
-      let o = 0;
-      for (const p of pending) {
-        ch.set(p, o);
-        o += p.length;
-      }
-      pending = [];
-      pendingLen = 0;
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(out);
-      const startAt = Math.max(ctx.currentTime + 0.03, nextTime);
-      if (firstAudioAt === null) {
-        firstAudioAt = performance.now() + (startAt - ctx.currentTime) * 1000;
-        opts.onStart?.();
-      }
-      src.start(startAt);
-      nextTime = startAt + buf.duration;
-      lastEnd = nextTime;
-      sources.add(src);
-      src.onended = () => {
-        sources.delete(src);
-        if (streamDone && sources.size === 0) finish(true, "event");
-      };
-    };
-
-    try {
-      const res = await fetch("/api/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...this.authHeaders() },
-        body: JSON.stringify({ text, lang, speed: opts.rate }),
-        signal: abort.signal,
-      });
-      if (!res.ok || !res.body) {
-        finish(false, "error");
-        return result;
-      }
-      const reader = res.body.getReader();
-      let carry: number | null = null;
-      const firstByteDeadline = performance.now() + 8000;
-      watchdog = setInterval(() => {
-        if (done) return;
-        // Si el audio debía haber terminado hace 1,5 s y no llegó "ended", se recupera.
-        if (streamDone && lastEnd > 0 && ctx.currentTime > lastEnd + 1.5) finish(true, "watchdog");
-        if (firstAudioAt === null && performance.now() > firstByteDeadline) finish(false, "nostart");
-      }, 250);
-      for (;;) {
-        const { value, done: rd } = await reader.read();
-        if (done) return result;
-        if (rd) break;
-        if (!value) continue;
-        const conv = pcm16ToFloat32(value, carry);
-        carry = conv.carry;
-        if (conv.samples.length) {
-          pending.push(conv.samples);
-          pendingLen += conv.samples.length;
-          flush(false);
-        }
-      }
-      flush(true);
-      streamDone = true;
-      if (sources.size === 0) finish(firstAudioAt !== null, firstAudioAt !== null ? "event" : "error");
-    } catch {
-      if (!done) finish(false, abort.signal.aborted ? "aborted" : "error");
-    }
-    return result;
   }
 
   /** Reproduce PCM local (prueba de micrófono). */

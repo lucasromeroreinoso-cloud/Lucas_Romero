@@ -1,13 +1,13 @@
 import { guard, getApiKey, fetchWithTimeout, jsonError, providerError } from "@/lib/server/guard";
 import { transcribePrompt, DEFAULT_KEYWORDS } from "@/lib/server/prompts";
+import { GROQ_ENDPOINTS, STT_MODEL, readQuota } from "@/lib/server/groq";
 import type { TranscribeResponse } from "@/lib/shared/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-const MAX_BYTES = 2_500_000; // ~75 s de WAV 16 kHz mono; la app corta antes (30 s).
-const OPENAI_URL = "https://api.openai.com/v1/audio/transcriptions";
+const MAX_BYTES = 2_500_000; // ~75 s de WAV 16 kHz mono; la app corta antes (30 s). Groq Free admite 25 MB.
 
 function wavSeconds(buf: ArrayBuffer): number {
   // WAV PCM generado por la app: cabecera de 44 bytes, 16 bits mono.
@@ -27,32 +27,27 @@ function sanitizeKeywords(raw: unknown): string[] {
     .slice(0, 40);
 }
 
-async function callOpenAI(
+async function recognise(
   audio: Blob,
   langs: string[],
   keywords: string[],
-  variant: "plural" | "singular" | "bare",
   signal: AbortSignal,
 ): Promise<Response> {
   const fd = new FormData();
   fd.append("file", audio, "speech.wav");
-  fd.append("model", process.env.OPENAI_TRANSCRIBE_MODEL || "gpt-transcribe");
-  fd.append("response_format", "json");
+  fd.append("model", STT_MODEL);
+  fd.append("response_format", "verbose_json");
+  fd.append("temperature", "0");
   // La documentación indica que el prompt debe estar en el idioma del audio: solo se envía
   // cuando el idioma es conocido (modo manual / corrección). En automático no se sesga.
   const prompt = langs.length === 1 && langs[0] ? transcribePrompt(langs[0]) : "";
-  if (prompt) fd.append("prompt", prompt);
-  if (variant === "plural") {
-    // gpt-transcribe: "languages" y "keywords" son arrays. El SDK oficial de OpenAI (openai-node,
-    // addFormValue) serializa los arrays multipart como clave + "[]": mismo formato aquí.
-    for (const l of langs) fd.append("languages[]", l);
-    for (const k of keywords) fd.append("keywords[]", k);
-  } else if (variant === "singular" && langs.length === 1 && langs[0]) {
-    // Compatibilidad con modelos que solo aceptan "language".
+  if (prompt && langs[0]) {
+    // Groq admite hasta 224 tokens de prompt; 320 caracteres quedan muy por debajo.
+    fd.append("prompt", (prompt + " " + keywords.join(", ")).slice(0, 320));
     fd.append("language", langs[0]);
   }
   return fetchWithTimeout(
-    OPENAI_URL,
+    GROQ_ENDPOINTS.transcriptions,
     { method: "POST", headers: { Authorization: `Bearer ${getApiKey()}` }, body: fd },
     20_000,
     signal,
@@ -91,25 +86,15 @@ export async function POST(req: Request): Promise<Response> {
   const audioSeconds = wavSeconds(buf);
 
   try {
-    let res = await callOpenAI(audio, langs, keywords, "plural", req.signal);
-    if (res.status === 400) {
-      // Si el proveedor rechaza el formato de los campos de idioma/vocabulario,
-      // reintentamos una sola vez con el campo clásico (sin coste duplicado: la 1.ª fue rechazada).
-      const detail = await res.text();
-      console.warn("[transcribe] 400 con languages[]; reintento compatible:", detail.slice(0, 200));
-      res = await callOpenAI(audio, langs, keywords, langs.length === 1 ? "singular" : "bare", req.signal);
-    }
-    if (!res.ok) return providerError(res.status, await res.text());
+    const res = await recognise(audio, langs, keywords, req.signal);
+    if (!res.ok) return providerError(res.status, await res.text(), res.headers);
 
-    const data = (await res.json()) as { text?: unknown; languages?: unknown };
+    const data = (await res.json()) as { text?: unknown; language?: unknown };
     const text = typeof data.text === "string" ? data.text.trim() : "";
-    const languages = Array.isArray(data.languages)
-      ? data.languages
-          .map((l) => (l && typeof l === "object" && "code" in l ? String((l as { code: unknown }).code) : ""))
-          .map((c) => c.toLowerCase().slice(0, 2))
-          .filter((c) => c.length === 2)
-      : [];
-    const body: TranscribeResponse = { text, languages, audioSeconds };
+    // verbose_json de Groq devuelve el idioma como nombre («spanish», «english») o como código.
+    const langName = String(data.language ?? "").toLowerCase();
+    const languages = ["spanish", "es"].includes(langName) ? ["es"] : ["english", "en"].includes(langName) ? ["en"] : [];
+    const body: TranscribeResponse = { text, languages, audioSeconds, quota: readQuota(res.headers) };
     return Response.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") {
@@ -119,3 +104,4 @@ export async function POST(req: Request): Promise<Response> {
     return jsonError(502, "network", "Se ha perdido la conexión con el servicio.", true);
   }
 }
+

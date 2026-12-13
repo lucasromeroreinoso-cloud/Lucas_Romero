@@ -1,17 +1,18 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import type { ApiErrorBody } from "../shared/types";
+import { assertGroqUrl, retryAfterSeconds, isDailyLimit, formatWait } from "./groq";
 
 /**
  * Protección del backend:
- *  - La clave de OpenAI solo se lee aquí (servidor). Nunca se envía al navegador.
+ *  - La clave de Groq solo se lee aquí (servidor). Nunca se envía al navegador.
  *  - Cada petición debe traer el código de acceso (cabecera x-tb-access).
- *  - Límite diario por instancia + límite de ráfaga por minuto (protección básica de consumo).
- *    Nota honesta: en Vercel cada instancia lleva su propio contador; para un tope estricto
- *    configura además un límite de gasto en el panel de OpenAI (Project → Limits).
+ *  - Límite diario por instancia + límite de ráfaga por minuto (protección básica de uso).
+ *  - Coste: la app está pensada para el plan Free de Groq, que no pide tarjeta. Al agotar la
+ *    cuota, Groq responde 429 y la app se detiene y lo avisa: no existe ningún proveedor de respaldo.
  */
 
-export function jsonError(status: number, error: string, message: string, retryable = false): Response {
-  const body: ApiErrorBody = { error, message, retryable };
+export function jsonError(status: number, error: string, message: string, retryable = false, retryAfterSec?: number): Response {
+  const body: ApiErrorBody = { error, message, retryable, ...(retryAfterSec ? { retryAfterSec } : {}) };
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -37,7 +38,7 @@ const counters = {
 const BURST_PER_MINUTE = 60;
 
 export function getApiKey(): string | null {
-  const k = process.env.OPENAI_API_KEY;
+  const k = process.env.GROQ_API_KEY;
   return k && k.trim().length > 10 ? k.trim() : null;
 }
 
@@ -48,7 +49,7 @@ export function guard(req: Request): Response | null {
     return jsonError(503, "server_not_configured", "Falta configurar APP_ACCESS_CODE en el servidor (mínimo 8 caracteres).");
   }
   if (!getApiKey()) {
-    return jsonError(503, "server_not_configured", "Falta configurar OPENAI_API_KEY en el servidor.");
+    return jsonError(503, "server_not_configured", "Para conversación, configura GROQ_API_KEY en Vercel. Puedes abrir Frases sin clave.");
   }
   const given = req.headers.get("x-tb-access") ?? "";
   if (!given || !codeMatches(given, expected)) {
@@ -79,6 +80,7 @@ export function guard(req: Request): Response | null {
 
 /** fetch con tiempo máximo. */
 export async function fetchWithTimeout(url: string, init: RequestInit, ms: number, outer?: AbortSignal): Promise<Response> {
+  assertGroqUrl(url);
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
   // Si el iPhone cancela la petición (p. ej. transcripción anticipada descartada), se cancela también aquí.
@@ -92,17 +94,37 @@ export async function fetchWithTimeout(url: string, init: RequestInit, ms: numbe
   }
 }
 
-/** Traduce errores del proveedor a mensajes comprensibles. Nunca reenvía la clave ni detalles internos. */
-export function providerError(status: number, detail: string): Response {
-  console.error(`[provider] ${status} ${detail.slice(0, 300)}`);
+/** Traduce errores de Groq a mensajes comprensibles. Nunca reenvía la clave ni detalles internos. */
+export function providerError(status: number, detail: string, headers: Headers | null = null): Response {
+  console.error("[Groq]", status, detail.slice(0, 240));
   if (status === 401 || status === 403) {
-    return jsonError(502, "provider_auth", "El servicio de traducción ha rechazado la clave del servidor.");
+    return jsonError(502, "provider_auth", "Groq ha rechazado la clave del servidor. Revisa GROQ_API_KEY en Vercel.");
   }
   if (status === 429) {
-    return jsonError(429, "provider_rate", "El servicio está saturado o sin saldo. Inténtalo de nuevo en unos segundos.", true);
+    const wait = retryAfterSeconds(headers, detail);
+    const when = wait ? ` Podrás seguir en unos ${formatWait(wait)}.` : "";
+    if (isDailyLimit(detail)) {
+      return jsonError(
+        429,
+        "provider_quota",
+        `Se ha agotado la cuota gratuita de hoy en Groq.${when} Mientras tanto usa Frases. No se activa ningún servicio de pago.`,
+        false,
+        wait ?? undefined,
+      );
+    }
+    return jsonError(
+      429,
+      "provider_rate",
+      `Límite por minuto del plan gratuito de Groq.${wait ? ` Espera ${formatWait(wait)}.` : " Espera un momento."} No se activa ningún servicio de pago.`,
+      false,
+      wait ?? undefined,
+    );
+  }
+  if (status === 413) {
+    return jsonError(413, "too_long", "La intervención es demasiado larga.");
   }
   if (status >= 500) {
-    return jsonError(502, "provider_down", "El servicio de traducción no responde ahora mismo.", true);
+    return jsonError(502, "provider_down", "Groq no responde ahora mismo. Inténtalo de nuevo.", true);
   }
-  return jsonError(502, "provider_error", "El servicio de traducción ha devuelto un error.", false);
+  return jsonError(502, "provider_error", "Groq ha devuelto un error.", false);
 }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Controller, type View, type Turn } from "@/lib/core/controller";
 import { loadSettings, saveSettings, loadAccessCode, saveAccessCode, loadPreflightDone, type Settings, type Mode } from "@/lib/core/settings";
-import { setAccessCode, checkHealth, ApiError, type Health } from "@/lib/core/api";
+import { setAccessCode, checkHealth, ApiError } from "@/lib/core/api";
 import type { Lang } from "@/lib/shared/types";
 import { Icon, Logo } from "./Icon";
 import { StatusOrb, StatusText, TurnCard, ManualButton, ReviewPanel, Segmented } from "./Parts";
@@ -37,7 +37,8 @@ function AccessGate({ onDone }: { onDone: (code: string) => void }) {
       <Logo size={64} />
       <h1 className="mt-5 font-[family-name:var(--font-display)] text-[30px] font-bold tracking-tight">TalkBridge</h1>
       <p className="mt-1 text-center text-[15px] text-muted">Intérprete de voz · Español ⇄ English (UK)</p>
-      <div className="mt-10 w-full max-w-sm">
+      <a className="mt-5 rounded-2xl bg-surface px-5 py-3 text-center" href="/frases.html">Frases de viaje · Sin clave</a>
+      <div className="mt-5 w-full max-w-sm">
         <label className="mb-2 block text-[13px] text-muted">Código de acceso</label>
         <input
           type="password"
@@ -56,7 +57,7 @@ function AccessGate({ onDone }: { onDone: (code: string) => void }) {
         >
           {busy ? "Comprobando…" : "Entrar"}
         </button>
-        <p className="mt-4 text-center text-[12px] text-muted">Se guarda solo en este iPhone. Tu clave de OpenAI nunca llega al teléfono.</p>
+        <p className="mt-4 text-center text-[12px] text-muted">Se guarda solo en este iPhone. La conversación envía voz y texto a Groq. Usa solo su plan gratuito.</p>
       </div>
     </main>
   );
@@ -69,7 +70,6 @@ export default function TalkBridgeApp() {
   const [code, setCode] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
-  const [, setHealthTick] = useState(0);
 
   useEffect(() => {
     const s = loadSettings();
@@ -81,25 +81,8 @@ export default function TalkBridgeApp() {
     setCode(saved);
     setCtrl(c);
     setShowPreflight(!loadPreflightDone());
-    if (saved) {
-      // Consulta sin coste: confirma el código y si la voz neural está autorizada en el servidor.
-      checkHealth(false)
-        .then((h) => {
-          c.neuralAvailable = h.neuralTts;
-          setHealthTick((x) => x + 1);
-        })
-        .catch(() => {});
-    }
     return () => c.dispose();
   }, []);
-
-  const onHealth = useCallback(
-    (h: Health) => {
-      if (ctrl) ctrl.neuralAvailable = h.neuralTts;
-      setHealthTick((x) => x + 1);
-    },
-    [ctrl],
-  );
 
   const view = useSyncExternalStore(ctrl?.subscribe ?? EMPTY, () => ctrl?.getView() ?? null, () => null);
 
@@ -165,7 +148,7 @@ export default function TalkBridgeApp() {
           }}
         />
       )}
-      {showPreflight && <Preflight ctrl={ctrl} settings={settings} onChange={update} onHealth={onHealth} onClose={() => setShowPreflight(false)} />}
+      {showPreflight && <Preflight ctrl={ctrl} settings={settings} onChange={update} onClose={() => setShowPreflight(false)} />}
     </>
   );
 }
@@ -197,6 +180,10 @@ function Main({
   }, [visibleTurns.length, view.turns, view.partial]);
 
   const setMode = (m: Mode) => update({ ...settings, mode: m });
+  const openPhrases = () => {
+    void ctrl.stop();
+    window.location.href = "/frases.html";
+  };
 
   const onBanner = () => {
     const a = view.banner?.action;
@@ -207,6 +194,7 @@ function Main({
       return;
     }
     if (a === "access") return onAccess();
+    if (a === "phrases") return openPhrases();
     void ctrl.handleBannerAction(a);
   };
 
@@ -233,6 +221,13 @@ function Main({
         </div>
       </div>
       <div className="flex items-center gap-2">
+        <a
+          className="rounded-full bg-surface px-3 py-2 text-[13px] font-semibold text-teal"
+          href="/frases.html"
+          onClick={() => void ctrl.stop()}
+        >
+          Frases
+        </a>
         {!view.online && <span className="rounded-full bg-bad/20 px-2 py-1 text-[11px] text-bad">Sin conexión</span>}
         <button
           className={`rounded-full p-2.5 ${settings.faceToFace ? "bg-brand/25 text-brand" : "bg-surface text-muted"}`}
@@ -321,6 +316,14 @@ function Main({
     </div>
   );
 
+  const remaining = [view.quota.stt?.remaining, view.quota.translate?.remaining].filter((x): x is number => typeof x === "number");
+  const left = remaining.length ? Math.min(...remaining) : null;
+  const quotaNote = left !== null && left <= 20 && (
+    <p className={`mx-4 mb-2 text-center text-[12px] ${left <= 5 ? "text-bad" : "text-warn"}`}>
+      Quedan unas {left} frases gratuitas hoy en Groq. Después, usa Frases.
+    </p>
+  );
+
   const review = reviewTurn && (
     <div className="px-4 pb-3">
       <ReviewPanel turn={reviewTurn} onSubmit={(txt) => void ctrl.submitReview(reviewTurn.id, txt)} onCancel={() => ctrl.cancelReview(reviewTurn.id)} />
@@ -331,6 +334,7 @@ function Main({
     return (
       <FaceToFace
         review={review}
+        quotaNote={quotaNote}
         ctrl={ctrl}
         view={view}
         settings={settings}
@@ -384,6 +388,7 @@ function Main({
         {view.partial && <p className="px-2 text-center text-[15px] italic text-muted">«{view.partial}»</p>}
       </div>
 
+      {quotaNote}
       {banner}
       {review}
       <footer className="safe-bottom glass border-t border-line px-4 pt-3 pb-2">
@@ -399,6 +404,7 @@ function Main({
 /* ------------------------------------------------------------------ Cara a cara */
 function FaceToFace({
   review,
+  quotaNote,
   ctrl,
   view,
   settings,
@@ -412,6 +418,7 @@ function FaceToFace({
   onMode,
 }: {
   review: ReactNode;
+  quotaNote: ReactNode;
   ctrl: Controller;
   view: View;
   settings: Settings;
@@ -486,6 +493,7 @@ function FaceToFace({
             </div>
           )}
         </div>
+        {quotaNote}
         {banner}
         {review}
         <div className="safe-bottom px-5">
@@ -511,3 +519,4 @@ function FaceToFace({
     </main>
   );
 }
+

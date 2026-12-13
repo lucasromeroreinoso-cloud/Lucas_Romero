@@ -7,12 +7,20 @@ export const LANG_LOCALE: Record<Lang, string> = { es: "es-ES", en: "en-GB" };
 export const LANG_LABEL: Record<Lang, string> = { es: "Español", en: "English" };
 export const OTHER: Record<Lang, Lang> = { es: "en", en: "es" };
 
+/** Peticiones restantes hoy para un modelo, tal como las informa Groq. */
+export interface QuotaInfo {
+  remaining: number;
+  limit: number;
+}
+
 export interface TranscribeResponse {
   text: string;
   /** Idiomas detectados por el proveedor (vacío = no fiable). Nunca inventado. */
   languages: string[];
   /** Duración del audio enviado (calculada por el cliente/servidor a partir del WAV). */
   audioSeconds: number;
+  /** Cuota diaria restante de Whisper según Groq (null si Groq no la informa). */
+  quota?: QuotaInfo | null;
 }
 
 export interface ContextTurn {
@@ -37,6 +45,8 @@ export interface TranslateResponse {
   ambiguous: boolean;
   unintelligible: boolean;
   notes: string;
+  /** Cuota diaria restante del modelo de traducción según Groq (null si Groq no la informa). */
+  quota?: QuotaInfo | null;
 }
 
 export interface ApiErrorBody {
@@ -44,4 +54,6 @@ export interface ApiErrorBody {
   /** Mensaje para una persona sin conocimientos técnicos. */
   message: string;
   retryable: boolean;
+  /** Segundos que pide esperar Groq tras un límite (429). */
+  retryAfterSec?: number;
 }

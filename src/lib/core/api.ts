@@ -131,11 +131,12 @@ export interface HealthModel {
 export interface Health {
   ok: boolean;
   models: HealthModel[];
-  neuralTts: boolean;
+  provider: string;
   region: string | null;
 }
 
-/** deep=true comprueba en OpenAI que los modelos existen (consulta de catálogo, sin coste). */
+/** deep=true consulta el catálogo de modelos de Groq (no genera tokens ni transcribe audio). */
 export function checkHealth(deep = false): Promise<Health> {
   return request<Health>(`/api/health${deep ? "?deep=1" : ""}`, { method: "GET" }, deep ? 15_000 : 8_000);
 }
+

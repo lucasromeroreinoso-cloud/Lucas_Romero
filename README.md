@@ -1,88 +1,97 @@
-# TalkBridge 1.0
+# TalkBridge Free · ES ⇄ EN (UK)
 
-Intérprete de voz bidireccional **español (España) ⇄ inglés británico** para usar en el iPhone desde Safari,
-sin App Store. Pulsas *Iniciar conversación* una vez y el teléfono escucha, detecta quién habla y en qué
-idioma, traduce y lo dice en voz alta, y vuelve a escuchar solo.
+Intérprete de voz bidireccional **español (España) ⇄ inglés británico** para el iPhone desde Safari, de uso
+personal y **gratuito**. Pulsas *Iniciar conversación* una vez y el teléfono escucha, detecta el idioma,
+traduce y lo dice en voz alta con la **voz del propio iPhone**, y vuelve a escuchar solo.
 
-- Modo **automático** (por defecto) y modo **manual** con dos botones grandes (pulsar/pulsar o mantener pulsado,
-  con revisión opcional del texto antes de reproducir).
-- **Cara a cara**: pantalla partida, la mitad superior girada para tu interlocutor.
-- Corrección de idioma con un toque, sin volver a grabar. Repetir traducción. Interrumpir y volver a escuchar.
-- Sistema antieco de varias capas, supervisor de errores, métricas reales (mediana y p95) y pruebas de
-  micrófono/altavoz en *Ajustes*.
+- Modos **automático**, **manual** (dos botones grandes, pulsar/pulsar o mantener pulsado, con revisión
+  opcional) y **cara a cara** (pantalla partida, la mitad superior girada para tu interlocutor).
+- **Frases** (`/frases.html`): 56 frases bilingües de viaje y trabajo con la voz del iPhone. No usa ninguna API
+  ni clave y, tras abrirla una vez con conexión, funciona sin cobertura.
+- Corrección de idioma con un toque, repetir, interrumpir, antieco de varias capas y diagnóstico en *Ajustes*.
 
-Arquitectura y auditoría técnica: [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) ·
-Lista de pruebas en el iPhone: [`docs/PRUEBAS.md`](docs/PRUEBAS.md)
+Arquitectura: [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) · Pruebas: [`docs/PRUEBAS.md`](docs/PRUEBAS.md)
 
----
+## Qué servicios usa (y cuáles no)
 
-## Puesta en marcha desde el iPhone (sin ordenador)
+| Función | Servicio | Coste |
+|---|---|---|
+| Voz → texto | Groq · `whisper-large-v3-turbo` | Plan Free de Groq (sin tarjeta) |
+| Traducción | Groq · `openai/gpt-oss-20b` (modelo abierto alojado en Groq) | Plan Free de Groq (sin tarjeta) |
+| Voz de la traducción | `speechSynthesis` del iPhone | Gratis, sin red |
+| Alojamiento | Vercel Hobby (`talkbridge-neon.vercel.app`) | Gratis |
 
-1. **Código en GitHub**: lo sube Claude a tu repositorio privado `talkbridge`.
-2. **Clave de OpenAI**: en Safari abre <https://platform.openai.com/api-keys> → *Create new secret key* → copia la
-   clave (empieza por `sk-`). Recomendado: fija un límite de gasto en
-   <https://platform.openai.com/settings/organization/limits>.
-3. **Vercel (gratis, plan Hobby)**: <https://vercel.com/signup> → *Continue with GitHub*. Luego
-   <https://vercel.com/new> → en la lista elige **talkbridge** → *Import* (si no aparece: *Adjust GitHub App
-   Permissions* → selecciona `talkbridge` → *Save*).
-4. En *Environment Variables* añade dos variables y pulsa **Deploy**:
-   - `OPENAI_API_KEY` = la clave del paso 2
-   - `APP_ACCESS_CODE` = un código inventado de al menos 8 caracteres (te lo pedirá la app una vez)
-5. Al terminar, toca el dominio (`https://talkbridge-….vercel.app`), *Compartir* → **Añadir a pantalla de
-   inicio**, abre el icono, escribe el código y haz la **Comprobación inicial**.
+**No** se llama a la API de OpenAI ni a ningún otro servicio de pago. El servidor solo puede conectarse a
+`https://api.groq.com` (está comprobado en el código y en las pruebas). No hay voz neural ni proveedor de
+respaldo.
 
-Opcional: *Settings → Functions → Function Region → London (lhr1)* para menos latencia en Inglaterra.
+## Qué pasa al agotar la cuota gratuita
 
-La voz neural de OpenAI (de pago) está **desactivada**. Solo se activa si añades la variable
-`ENABLE_NEURAL_TTS=true` en Vercel.
+Groq responde **HTTP 429** y no cobra nada: en el plan Free no hay tarjeta y, según Groq, superar el límite solo
+devuelve ese error. La app entonces **se pausa**, te dice cuánto esperar y te ofrece **Abrir Frases**. Nunca
+cambia a otro proveedor ni a otro modelo. En *Ajustes → Diagnóstico* ves cuántas peticiones quedan hoy según
+Groq, y en la pantalla principal aparece un aviso cuando quedan pocas.
+
+Límites del plan Free publicados por Groq (página *Rate limits*, consultada el 13/12/2026):
+`whisper-large-v3-turbo` 20 peticiones/min y 2.000/día; `openai/gpt-oss-20b` 30 peticiones/min, 1.000/día y
+8.000 tokens/min. **Atención:** varias webs de terceros dicen que Groq avisó por correo de que **desde el
+14/12/2026** el plan Free baja a **10 peticiones/min y 100/día por modelo**; la página oficial aún no lo refleja.
+Si es así, cada frase traducida gasta 1 petición de cada modelo, y te quedarían unas 100 frases al día. Para
+estirar la cuota, la opción **Ahorro de cuota gratuita** (activada por defecto) evita la transcripción
+anticipada. Comprueba tus límites reales en <https://console.groq.com/settings/limits>.
+
+## Puesta en marcha (solo falta la clave de Groq)
+
+1. En Safari abre <https://console.groq.com/keys>, entra con tu cuenta (plan **Free**; no añadas tarjeta ni
+   cambies de plan) → *Create API Key* → copia la clave (empieza por `gsk_`).
+2. En Vercel abre el proyecto **talkbridge** → *Settings → Environment Variables*:
+   - Añade `GROQ_API_KEY` = la clave del paso 1, marcada como **Sensitive** y para **Production**.
+   - Conserva `APP_ACCESS_CODE` tal como está (es el código que ya usas en la app; mínimo 8 caracteres).
+   - Si existe `OPENAI_API_KEY`, bórrala; esta versión no la usa. (Opcional: revócala en OpenAI si solo era para
+     esto.) Si existe `ENABLE_NEURAL_TTS`, bórrala también.
+3. *Deployments* → en el último despliegue, menú **⋯ → Redeploy** (las variables nuevas solo se aplican al volver
+   a desplegar).
+4. Abre <https://talkbridge-neon.vercel.app>, escribe tu código y haz la **Comprobación inicial**: el punto 1
+   debe decir «Servidor y Groq correctos». Esa comprobación solo consulta el catálogo de modelos: no gasta cuota.
 
 ## Uso diario
 
-- Coloca el teléfono entre los dos, con el altavoz hacia el interlocutor.
-- Pulsa **Iniciar conversación** una vez. Hablad por turnos con normalidad; no hace falta alternar idiomas.
-- Mientras la app habla no escucha (así no se traduce a sí misma). El indicador cambia a *Escuchando* en
-  cuanto termina.
-- Si alguien empieza demasiado pronto o hay mucho ruido, cambia a **Manual** y usa los botones grandes.
-- Si una frase sale en el idioma equivocado, toca **Era inglés / Era español** en su tarjeta: se vuelve a
-  traducir sin repetirla.
-- Toca el orbe o *Interrumpir* para cortar una traducción.
+- Coloca el teléfono entre los dos, con el altavoz hacia tu interlocutor. Sube el volumen al máximo.
+- Pulsa **Iniciar conversación** una vez y hablad por turnos. Mientras la app habla no escucha.
+- Mucho ruido o gente que se pisa: cambia a **Manual** y usa los botones grandes.
+- Idioma equivocado: toca **Era inglés / Era español** en la tarjeta (re-traduce sin repetir la frase).
+- Sin cobertura o sin cuota: botón **Frases** arriba a la derecha.
+- Avisa a tu interlocutor de que usas un traductor y no dictes datos confidenciales: el audio y el texto de cada
+  frase se envían a Groq.
 
-## Coste
-
-Solo se envía a OpenAI el audio de cada intervención (los silencios no se envían ni se pagan) y su texto para
-traducir. Precios oficiales consultados el 12/12/2026: `gpt-transcribe` 0,0045 $/min de audio; `gpt-6-luna`
-0,10 $ / 0,50 $ por millón de tokens de entrada/salida. Estimación para **1 hora de conversación intensa**
-(30–45 min de voz enviada, ~150 intervenciones): reconocimiento 0,14–0,20 $ + traducción ≈ 0,02 $ →
-**≈ 0,15–0,25 $ por hora**. La voz del iPhone y Vercel Hobby son gratuitos. En *Ajustes → Diagnóstico* verás los
-minutos de audio enviados.
-
-## Desarrollo local
+## Desarrollo
 
 ```bash
 npm install
-cp .env.example .env.local   # rellena OPENAI_API_KEY y APP_ACCESS_CODE
-npm run dev                  # http://localhost:3000 (localhost cuenta como seguro para el micrófono)
-npm test                     # pruebas de VAD, máquina de estados, WAV y filtros de texto
-npm run typecheck
+cp .env.example .env.local   # rellena GROQ_API_KEY y APP_ACCESS_CODE
+npm run dev                  # http://localhost:3000
+npm test                     # pruebas automáticas
+npm run build                # compilación de producción
+npm run typecheck            # comprobación estricta de tipos
 ```
 
-Para probar en el iPhone durante el desarrollo hace falta HTTPS (por ejemplo, un despliegue de *preview* en Vercel).
+GitHub Actions ejecuta `npm test`, `npm run build` y `npm run typecheck` en cada push.
 
 ## Seguridad y privacidad
 
-- La clave de OpenAI solo existe en el servidor de Vercel. El iPhone solo guarda tu código de acceso.
-- Todas las rutas `/api/*` exigen el código (comparación en tiempo constante) y tienen límites por minuto y por día.
-- No hay base de datos ni cuentas. El historial vive solo en la memoria de la pantalla y se borra al cerrar.
-  Las métricas guardan solo tiempos y contadores, nunca texto ni audio.
-- A OpenAI se envía `store: false` en las traducciones.
+- La clave de Groq solo existe en Vercel. El iPhone solo guarda tu código de acceso.
+- Todas las rutas `/api/*` exigen el código (comparación en tiempo constante) y tienen límites por minuto y día.
+- No hay base de datos ni cuentas. El historial vive solo en la pantalla y se borra al cerrar. Las métricas
+  guardan solo tiempos y contadores, nunca texto ni audio.
 
 ## Estructura
 
 ```
-src/app/api/{transcribe,translate,tts,health}   backend seguro (Vercel Functions)
-src/lib/audio/   vad.ts (VAD + segmentación) · engine.ts (micrófono/AudioContext) · tts.ts (voz) · wav.ts
-src/lib/core/    controller.ts (orquestación) · machine.ts (estados) · metrics.ts · text.ts · settings.ts · api.ts
+src/app/api/{transcribe,translate,health}   backend (Vercel Functions) → solo api.groq.com
+src/lib/server/  groq.ts (modelos, endpoints, cuota) · guard.ts (acceso y errores) · prompts.ts · interpret.ts
+src/lib/audio/   vad.ts · engine.ts (micrófono/AudioContext) · tts.ts (voz del iPhone) · wav.ts
+src/lib/core/    controller.ts · machine.ts · metrics.ts · text.ts · settings.ts · api.ts
 src/components/  interfaz
-public/worklets/ capture-processor.js (AudioWorklet: 48 kHz → 16 kHz, tramas de 20 ms)
+public/          frases.html (56 frases) · sw-frases.js (copia sin conexión) · worklets/capture-processor.js
 tests/           pruebas automáticas (node --test vía tsx)
 ```

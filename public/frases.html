@@ -1,0 +1,99 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#091426"><title>TalkBridge · Frases para Inglaterra</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:680px;background:#091426;color:white;font:16px/1.45 system-ui;padding:20px 16px 70px}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:26px;margin:17px 0 0}a,small{color:#74e4d6}p{color:#bac9e0;font-size:14px;margin:6px 0 14px}section{position:sticky;top:0;background:#091426;padding:10px 0 0}nav{display:flex;overflow:auto;gap:7px;padding:10px 0}button,input{font:inherit;color:white;border:1px solid #304463;border-radius:12px;background:#16253e;padding:11px 14px;min-height:44px}button{white-space:nowrap;cursor:pointer}button[aria-pressed=true]{background:#76e3d1;color:#071628}input{width:100%}input::placeholder{color:#b4c3dd}article{padding:16px;background:#112039;margin:12px 0;border-radius:18px}strong{font-size:21px;display:block;margin:4px 0 12px}article button{margin-right:8px}article button:first-of-type{background:#275fc4}#msg{font-size:14px;color:#83e5da}small{font-weight:bold;letter-spacing:1px}nav button{font-size:14px}article.active{outline:2px solid #76e3d1}
+</style>
+<header><small>TALKBRIDGE / UK</small><a href="/">Conversación</a></header>
+<h1>Frases para Inglaterra</h1><p>Elige una frase y toca el idioma para escucharla. Sin micrófono ni clave. Funciona sin cobertura una vez abierta con conexión (y con las voces del iPhone descargadas).</p>
+<section><input type="search" id="q" placeholder="Buscar en español o inglés" aria-label="Buscar frase"><nav></nav><div id="msg" role="status"></div></section><main></main>
+<script>
+const data=`@Básicas
+No hablo mucho inglés.|I don't speak much English.
+Estoy usando un traductor. ¿Te parece bien?|I'm using a translator. Is that OK with you?
+¿Podría hablar más despacio?|Could you speak more slowly, please?
+¿Podría repetirlo?|Could you say that again, please?
+¿Puede escribírmelo?|Could you write that down for me?
+¿Puede señalarlo?|Could you point to it?
+Un momento, por favor.|One moment, please.
+No lo he entendido.|I didn't understand that.
+Sí, perfecto. Gracias.|Yes, that's perfect. Thank you.
+¿A qué hora quedamos mañana?|What time shall we meet tomorrow?
+@Transporte
+¿Cómo llego a Warrington?|How do I get to Warrington?
+¿Este tren va a Warrington Central?|Does this train go to Warrington Central?
+¿Este tren para en Warrington Bank Quay?|Does this train stop at Warrington Bank Quay?
+¿En qué andén sale?|Which platform does it leave from?
+¿Tengo que hacer transbordo?|Do I need to change trains?
+Un billete de ida, por favor.|A single ticket, please.
+¿Dónde está la parada de taxis?|Where's the taxi rank?
+¿Cuánto cuesta ir a esta dirección?|How much is it to this address?
+¿Me puede dejar aquí?|Could you drop me off here?
+¿Dónde se recoge el equipaje?|Where's baggage reclaim?
+@Hotel
+Tengo una reserva a nombre de Lucas Romero.|I've got a booking under the name Lucas Romero.
+¿A qué hora es el desayuno?|What time is breakfast?
+¿A qué hora tengo que dejar la habitación?|What time is check-out?
+¿Me puede dar la contraseña del wifi?|Could I have the Wi-Fi password?
+¿Puedo dejar aquí la maleta?|Can I leave my suitcase here?
+¿Puede pedirme un taxi para mañana?|Could you book me a taxi for tomorrow?
+Necesito una factura a nombre de la empresa.|I need an invoice made out to the company.
+La llave de la habitación no funciona.|My room key isn't working.
+@Trabajo
+Vengo para la puesta en marcha.|I'm here for commissioning.
+¿Dónde está el responsable de turno?|Where can I find the shift supervisor?
+¿A qué hora empezamos mañana?|What time do we start tomorrow?
+¿Me enseñas el plano de montaje?|Can you show me the assembly drawing?
+¿En qué unidades está esta medida?|What units is this measurement in?
+Necesito confirmar esta medida.|I need to double-check this measurement.
+¿Puedes escribir la referencia de la pieza?|Can you write down the part number?
+¿Dónde están las herramientas?|Where are the tools?
+Necesito una llave Allen de seis milímetros.|I need a six-millimetre Allen key.
+Necesito una llave dinamométrica.|I need a torque wrench.
+¿Cuál es el par de apriete especificado?|What's the specified tightening torque?
+No he entendido la instrucción. Vamos a parar.|I didn't understand the instruction. Let's stop.
+¿Me lo puedes enseñar otra vez?|Could you show me again?
+Necesito confirmar esto con mi encargado.|I need to check this with my supervisor.
+@Comida
+Una mesa para uno, por favor.|A table for one, please.
+¿La cocina sigue abierta?|Is the kitchen still open?
+¿Me trae la carta, por favor?|Could I see the menu, please?
+Para llevar, por favor.|To take away, please.
+¿Puedo pagar con tarjeta?|Can I pay by card?
+La cuenta, por favor.|Could I have the bill, please?
+¿Me puede dar el recibo?|Could I have a receipt?
+¿Dónde está el baño?|Where's the toilet?
+@Ayuda
+Necesito ayuda.|I need help.
+Me he perdido.|I'm lost.
+He perdido mi pasaporte.|I've lost my passport.
+¿Puede llamar a una ambulancia?|Could you call an ambulance?
+Necesito un intérprete de español.|I need a Spanish interpreter.
+¿Dónde está la farmacia más cercana?|Where's the nearest pharmacy?`;
+const $=s=>document.querySelector(s),rows=[],groups=['Todas'];let group='Todas',voice;
+for(const line of data.split('\n')){if(line[0]==='@')groups.push(line.slice(1));else rows.push([groups.at(-1),...line.split('|')])}
+function stop(){if(voice){voice.onend=voice.onerror=null;voice=null}window.speechSynthesis?.cancel();document.querySelectorAll('.active').forEach(e=>e.classList.remove('active'))}
+function say(a,text,lang){
+ if(a.classList.contains('active')&&voice?.lang===lang){stop();$('#msg').textContent='Pausado';return}
+ stop();if(!window.speechSynthesis){$('#msg').textContent='Voz no disponible. Enseña el texto.';return}
+ voice=new SpeechSynthesisUtterance(text);voice.lang=lang;voice.rate=.91;
+ const v=pickVoice(lang);if(v)voice.voice=v;
+ a.classList.add('active');$('#msg').textContent='Toca de nuevo para detener';
+ voice.onend=()=>{a.classList.remove('active');$('#msg').textContent='';voice=null};
+ voice.onerror=()=>{a.classList.remove('active');$('#msg').textContent='Revisa las voces del iPhone.';voice=null};
+ try{speechSynthesis.resume()}catch(e){}
+ speechSynthesis.speak(voice)
+}
+// Voz del iPhone: primero la del idioma exacto («mejorada» si está descargada), luego la local.
+function pickVoice(lang){let best=null,score=-1;for(const v of speechSynthesis.getVoices()){const l=v.lang.replace('_','-').toLowerCase();
+ let s=l===lang.toLowerCase()?100:l.startsWith(lang.slice(0,2).toLowerCase())?30:-1;if(s<0)continue;
+ if(/premium|enhanced|mejorad/i.test(v.name))s+=20;if(v.localService)s+=5;if(s>score){score=s;best=v}}return best}
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function render(){stop();const main=$('main');main.replaceChildren();for(const b of $('nav').children)b.setAttribute('aria-pressed',String(group===b.textContent));
+ for(const [g,es,en] of rows){if(group!=='Todas'&&g!==group||!norm(es+' '+en).includes(norm($('#q').value.trim())))continue;
+ const a=document.createElement('article');a.innerHTML='<span></span><strong lang="en-GB"></strong><button>▶ Inglés</button><button>▶ Español</button>';a.children[0].textContent=es;a.children[1].textContent=en;a.children[2].onclick=()=>say(a,en,'en-GB');a.children[3].onclick=()=>say(a,es,'es-ES');main.append(a)}
+ $('#msg').textContent=main.children.length+' frases · '+group;
+}
+for(const g of groups){const b=document.createElement('button');b.textContent=g;b.onclick=()=>{group=g;$('#q').value='';render();scrollTo(0,0)};$('nav').append(b)}
+$('#q').oninput=()=>{group='Todas';render();scrollTo(0,0)};window.addEventListener('pagehide',stop);render()
+// Guarda esta página en el iPhone para poder abrirla sin cobertura (no usa ninguna API ni clave).
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw-frases.js').catch(()=>{})
+</script></html>

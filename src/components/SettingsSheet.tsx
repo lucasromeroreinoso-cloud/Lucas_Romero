@@ -139,6 +139,12 @@ export function SettingsSheet({
                 format={(v) => (v === 0 ? "nunca" : `${v} min`)}
                 onChange={(v) => set("autoPauseMin", v)}
               />
+              <Toggle
+                checked={settings.saveQuota}
+                onChange={(v) => set("saveQuota", v)}
+                label="Ahorro de cuota gratuita"
+                hint="Recomendado. Una sola petición a Groq por frase en modo automático (sin transcripción anticipada). Puede tardar unas décimas más."
+              />
             </Section>
 
             <Section title="Modo manual">
@@ -161,27 +167,10 @@ export function SettingsSheet({
             </Section>
 
             <Section title="Voz">
-              <div className="py-2">
-                <Segmented
-                  value={ctrl.neuralAvailable ? settings.ttsEngine : "native"}
-                  onChange={(v) => ctrl.neuralAvailable && set("ttsEngine", v)}
-                  options={[
-                    { value: "native", label: "Voz del iPhone (gratis)" },
-                    { value: "neural", label: ctrl.neuralAvailable ? "Neural (de pago)" : "Neural (desactivada)" },
-                  ]}
-                />
-                <p className="mt-2 text-[12px] text-muted">
-                  La voz del iPhone es instantánea, gratuita y funciona sin datos. La voz neural de OpenAI tiene coste y está desactivada en el
-                  servidor salvo que la autorices expresamente (variable ENABLE_NEURAL_TTS en Vercel). Consejo: en Ajustes del iPhone › Accesibilidad ›
-                  Contenido leído › Voces puedes descargar voces «mejoradas» en inglés (Reino Unido) y español (España).
-                </p>
-              </div>
-              <Toggle
-                checked={settings.neuralFallback && ctrl.neuralAvailable}
-                onChange={(v) => ctrl.neuralAvailable && set("neuralFallback", v)}
-                label="Respaldo con voz neural si falla la del iPhone"
-                hint={ctrl.neuralAvailable ? "De pago. Desactivado por defecto." : "No disponible: la voz neural está desactivada en el servidor."}
-              />
+              <p className="py-2 text-[13px] text-muted">
+                Siempre se usa la voz del propio iPhone: gratis y sin enviar nada a internet. Para que suene mejor, descarga voces «mejoradas»
+                en Ajustes › Accesibilidad › Contenido leído › Voces (inglés Reino Unido y español España).
+              </p>
               <Range label="Velocidad" value={settings.speechRate} min={0.7} max={1.3} step={0.05} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => set("speechRate", v)} />
             </Section>
 
@@ -234,8 +223,7 @@ export function SettingsSheet({
                 Cambiar código de acceso
               </button>
               <p className="py-2 text-[12px] text-muted">
-                El historial solo existe en la memoria de esta pantalla y desaparece al cerrar la app. No se guarda audio ni texto en ningún servidor
-                propio.
+                El historial se borra al salir. Groq recibe audio, texto, contexto reciente y glosario para traducir. Pide permiso a tu interlocutor.
               </p>
             </Section>
           </>
@@ -263,13 +251,17 @@ export function SettingsSheet({
               <ul className="my-2 space-y-1 text-[13px]">
                 <li>Intervenciones: {m.data.turns} · traducciones: {m.data.translations}</li>
                 <li>Audio enviado a reconocimiento: {(m.data.audioSeconds / 60).toFixed(1)} min</li>
-                <li>Caracteres con voz neural: {m.data.ttsChars}</li>
+                <li>Peticiones enviadas a Groq desde este iPhone: {m.data.groqRequests}</li>
+                <li>
+                  Quedan hoy según Groq · reconocimiento: {view.quota.stt ? `${view.quota.stt.remaining}/${view.quota.stt.limit || "?"}` : "—"} ·
+                  traducción: {view.quota.translate ? `${view.quota.translate.remaining}/${view.quota.translate.limit || "?"}` : "—"}
+                </li>
                 <li>Errores: {m.data.errors} · reconexiones: {m.data.reconnects} · reintentos: {m.data.retries}</li>
                 <li>Ruidos descartados: {m.data.discardedNoise} · ecos descartados: {m.data.discardedEcho}</li>
               </ul>
               <p className="pb-2 text-[11px] text-muted">
-                Los silencios no se envían a ningún servicio: solo se paga el audio de cada intervención. Para un tope estricto, fija un límite de
-                gasto en tu cuenta de OpenAI.
+                Plan gratuito de Groq (sin tarjeta). Si se agota la cuota, Groq rechaza la petición, la app se pausa y te ofrece Frases. Nunca
+                se usa un servicio de pago.
               </p>
               <button
                 className="mb-2 rounded-lg bg-raised px-3 py-2 text-[13px]"
@@ -317,3 +309,4 @@ export function SettingsSheet({
     </div>
   );
 }
+

@@ -17,9 +17,9 @@ import { Speaker, waitForVoices, type PlaybackResult } from "../audio/tts";
 import { StateMachine, STATE_TIMEOUT, type State } from "./machine";
 import { Metrics } from "./metrics";
 import { looksIncomplete, rejectTranscript, isEchoOfRecent } from "./text";
-import { transcribe, translate, ApiError, authHeaders } from "./api";
+import { transcribe, translate, ApiError } from "./api";
 import { type Settings, SENSITIVITY, vadTiming, glossaryList } from "./settings";
-import type { Lang, LangOrUnknown, TranscribeResponse, ContextTurn } from "../shared/types";
+import type { Lang, LangOrUnknown, TranscribeResponse, ContextTurn, QuotaInfo } from "../shared/types";
 import { OTHER } from "../shared/types";
 
 export type TurnStatus =
@@ -51,7 +51,7 @@ export interface Turn {
   segmented: boolean;
 }
 
-export type BannerAction = "resume_audio" | "manual" | "retry_mic" | "access" | "dismiss";
+export type BannerAction = "resume_audio" | "manual" | "retry_mic" | "access" | "phrases" | "dismiss";
 export interface Banner {
   kind: "error" | "warning" | "info";
   message: string;
@@ -70,6 +70,8 @@ export interface View {
   manualLang: Lang | null;
   caps: Capabilities;
   online: boolean;
+  /** Peticiones restantes hoy en Groq por modelo (según las cabeceras de Groq). */
+  quota: { stt: QuotaInfo | null; translate: QuotaInfo | null };
 }
 
 interface Spec {
@@ -96,6 +98,9 @@ function uid(): string {
   }
 }
 
+/** Errores de límite/cuota de Groq o del propio servidor: no se reintentan ni se cambia de proveedor. */
+export const QUOTA_CODES = ["provider_quota", "provider_rate", "daily_limit", "burst_limit"];
+
 const LISTEN_STATES: State[] = ["LISTENING", "SPEECH_DETECTED", "WAITING_FOR_END_OF_SPEECH"];
 const MAX_TURNS = 60;
 
@@ -105,8 +110,6 @@ export class Controller {
   readonly metrics = new Metrics();
   readonly speaker: Speaker;
   settings: Settings;
-  /** El servidor tiene habilitada la voz neural de pago (ENABLE_NEURAL_TTS=true). */
-  neuralAvailable = false;
 
   private listeners = new Set<() => void>();
   private view: View;
@@ -130,7 +133,7 @@ export class Controller {
 
   constructor(settings: Settings) {
     this.settings = settings;
-    this.speaker = new Speaker(() => this.engine.ctx, authHeaders);
+    this.speaker = new Speaker(() => this.engine.ctx);
     this.view = {
       state: "IDLE",
       running: false,
@@ -142,6 +145,7 @@ export class Controller {
       manualLang: null,
       caps: detectCapabilities(),
       online: typeof navigator === "undefined" ? true : navigator.onLine,
+      quota: { stt: null, translate: null },
     };
     this.fsm.onChange = () => this.patch({ state: this.fsm.state });
     this.engine.onEvents = (ev) => this.onVad(ev);
@@ -184,6 +188,16 @@ export class Controller {
   setBanner(b: Banner | null): void {
     this.patch({ banner: b });
   }
+  /** Cuenta una petición a Groq (cada intento, incluidos reintentos). */
+  private countRequest = (): void => this.metrics.inc("groqRequests");
+  private onRetry = (): void => {
+    this.metrics.inc("retries");
+    this.countRequest();
+  };
+  private noteQuota(kind: "stt" | "translate", q: QuotaInfo | null | undefined): void {
+    if (q) this.patch({ quota: { ...this.view.quota, [kind]: q } });
+  }
+
   get level(): number {
     return this.engine.vad.level;
   }
@@ -385,7 +399,8 @@ export class Controller {
         case "pause":
           if (st === "SPEECH_DETECTED") {
             this.fsm.go("WAITING_FOR_END_OF_SPEECH", "pause");
-            this.launchSpec(e.snapshot);
+            // Con «Ahorro de cuota» no se transcribe por adelantado: una sola petición por frase.
+            if (!this.settings.saveQuota) this.launchSpec(e.snapshot);
           }
           break;
         case "resume":
@@ -413,7 +428,8 @@ export class Controller {
     const abort = new AbortController();
     const id = ++this.specSeq;
     const t0 = performance.now();
-    const promise = transcribe(wav, "auto", glossaryList(this.settings), abort.signal, () => this.metrics.inc("retries"), false);
+    this.countRequest();
+    const promise = transcribe(wav, "auto", glossaryList(this.settings), abort.signal, this.onRetry, false);
     const spec: Spec = { id, abort, promise, result: null, failed: false, requestMs: null, wav, voicedMs: u.voicedMs };
     this.spec = spec;
     promise.then(
@@ -536,8 +552,10 @@ export class Controller {
     let stt: TranscribeResponse;
     try {
       const t0 = performance.now();
-      const fresh = () =>
-        transcribe(p.wav, p.forcedLang ?? "auto", glossaryList(this.settings), abort.signal, () => this.metrics.inc("retries"));
+      const fresh = () => {
+        this.countRequest();
+        return transcribe(p.wav, p.forcedLang ?? "auto", glossaryList(this.settings), abort.signal, this.onRetry);
+      };
       if (p.spec) {
         try {
           stt = await p.spec.promise;
@@ -555,7 +573,8 @@ export class Controller {
       return this.pipelineError(turn.id, e);
     }
     if (!this.isCurrent(sid, run)) return;
-    this.metrics.addUsage(stt.audioSeconds, 0);
+    this.metrics.addUsage(stt.audioSeconds);
+    this.noteQuota("stt", stt.quota);
     this.patch({ partial: null });
 
     const rej = rejectTranscript(stt.text, p.voicedMs);
@@ -625,6 +644,7 @@ export class Controller {
     let tr;
     try {
       const t0 = performance.now();
+      this.countRequest();
       tr = await translate(
         {
           text,
@@ -634,7 +654,7 @@ export class Controller {
           glossary: glossaryList(this.settings),
         },
         signal,
-        () => this.metrics.inc("retries"),
+        this.onRetry,
       );
       this.metrics.add("translate", performance.now() - t0);
       this.metrics.inc("translations");
@@ -643,6 +663,7 @@ export class Controller {
       return this.pipelineError(turnId, e);
     }
     if (!this.isCurrent(sid, run)) return;
+    this.noteQuota("translate", tr.quota);
 
     if (tr.unintelligible || tr.targetLang === "none") {
       this.updateTurn(turnId, { status: "unintelligible", sourceLang: tr.sourceLang, notes: tr.notes });
@@ -687,16 +708,12 @@ export class Controller {
       this.engine.stopMic();
       this.engine.setAudioSessionType("playback");
     }
-    const primary = this.settings.ttsEngine === "neural" && this.neuralAvailable ? "neural" : "native";
-    let res: PlaybackResult = await this.speaker.play(text, lang, primary, opts);
+    // Solo voz del iPhone. Si falla, un único reintento con la misma voz (iOS a veces no arranca a la primera).
+    let res: PlaybackResult = await this.speaker.play(text, lang, opts);
     if (!this.isCurrent(sid, run)) return;
-    if (!res.ok && res.endReason !== "aborted") {
-      // Respaldo una sola vez: a la voz del iPhone (gratis) siempre; a la neural solo si está autorizada.
-      const alt = primary === "neural" ? "native" : this.settings.neuralFallback && this.neuralAvailable ? "neural" : null;
-      if (alt) {
-        res = await this.speaker.play(text, lang, alt, opts);
-        if (!this.isCurrent(sid, run)) return;
-      }
+    if (!res.ok && res.endReason === "nostart") {
+      res = await this.speaker.play(text, lang, opts);
+      if (!this.isCurrent(sid, run)) return;
     }
     this.t.playEndAt = performance.now();
     this.patch({ speakingTurnId: null });
@@ -706,7 +723,6 @@ export class Controller {
       this.t.finalizeAt = 0;
     }
     if (res.ok) {
-      if (res.engine === "neural") this.metrics.addUsage(0, text.length);
       this.updateTurn(turnId, { status: "done" });
       if (res.endReason === "watchdog") this.metrics.inc("errors");
     } else {
@@ -762,6 +778,22 @@ export class Controller {
     this.metrics.inc("errors");
     const t = this.getTurn(turnId);
     this.updateTurn(turnId, { status: t?.translation ? "text_only" : "failed", error: err.userMessage });
+    if (QUOTA_CODES.includes(err.code)) {
+      // Cuota gratuita agotada (o límite por minuto): se pausa para no seguir enviando peticiones
+      // que Groq rechazaría. Nunca se cambia a otro proveedor. Frases funciona sin conexión a Groq.
+      this.pause("quota");
+      this.setBanner(
+        err.code === "provider_rate" || err.code === "burst_limit"
+          ? { kind: "warning", message: err.userMessage, action: "resume_audio", actionLabel: "Reanudar" }
+          : { kind: "error", message: err.userMessage, action: "phrases", actionLabel: "Abrir Frases" },
+      );
+      return;
+    }
+    if (err.code === "provider_auth" || err.code === "server_not_configured") {
+      this.pause("config");
+      this.setBanner({ kind: "error", message: err.userMessage, action: "phrases", actionLabel: "Abrir Frases" });
+      return;
+    }
     const manualHint = this.settings.mode === "auto";
     this.setBanner({
       kind: "error",
@@ -913,9 +945,11 @@ export class Controller {
     // Si el reconocedor no transcribió en ese idioma, se re-transcribe el MISMO audio guardado.
     if (audio && !t.providerLangs.includes(lang)) {
       try {
-        const stt = await transcribe(audio.wav, lang, glossaryList(this.settings), abort.signal, () => this.metrics.inc("retries"));
+        this.countRequest();
+        const stt = await transcribe(audio.wav, lang, glossaryList(this.settings), abort.signal, this.onRetry);
         if (!this.isCurrent(sid, run)) return;
-        this.metrics.addUsage(stt.audioSeconds, 0);
+        this.metrics.addUsage(stt.audioSeconds);
+        this.noteQuota("stt", stt.quota);
         if (stt.text) text = stt.text;
       } catch (e) {
         if (!this.isCurrent(sid, run)) return;
@@ -1147,8 +1181,8 @@ export class Controller {
     }
     await waitForVoices();
     const opts = { rate: this.settings.speechRate, boost: this.settings.volumeBoost };
-    const a = await this.speaker.play("Hello, I am TalkBridge. I will translate for you.", "en", "native", opts);
-    const b = await this.speaker.play("Hola, soy TalkBridge. Voy a traducir por ti.", "es", "native", opts);
+    const a = await this.speaker.play("Hello, I am TalkBridge. I will translate for you.", "en", opts);
+    const b = await this.speaker.play("Hola, soy TalkBridge. Voy a traducir por ti.", "es", opts);
     return [a, b];
   }
 
@@ -1182,9 +1216,8 @@ export class Controller {
     this.pause("test");
     await waitForVoices();
     const opts = { rate: this.settings.speechRate, boost: this.settings.volumeBoost };
-    const eng = this.settings.ttsEngine === "neural" && this.neuralAvailable ? "neural" : "native";
-    const a = await this.speaker.play("Hello, this is a test of the English voice.", "en", eng, opts);
-    const b = await this.speaker.play("Hola, esta es una prueba de la voz en español.", "es", eng, opts);
+    const a = await this.speaker.play("Hello, this is a test of the English voice.", "en", opts);
+    const b = await this.speaker.play("Hola, esta es una prueba de la voz en español.", "es", opts);
     return [a, b];
   }
 

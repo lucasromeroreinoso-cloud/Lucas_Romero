@@ -1,6 +1,6 @@
 /**
  * Instrucciones internas del traductor (sección 11 del documento de requisitos).
- * Se envían como "instructions"; el texto del hablante va SIEMPRE como dato JSON,
+ * Se envían como mensaje "system" a GPT-OSS 20B en Groq; el texto del hablante va SIEMPRE como dato JSON,
  * nunca mezclado con las instrucciones, para que cualquier orden dentro del audio
  * se trate como contenido a traducir.
  */
@@ -76,10 +76,3 @@ export const DEFAULT_KEYWORDS = [
   "Heathrow",
   "Gatwick",
 ];
-
-export function ttsInstructions(lang: "es" | "en", speed: number): string {
-  const pace = speed < 0.95 ? "slightly slowly and clearly" : speed > 1.05 ? "at a brisk but clear pace" : "at a natural, clear pace";
-  return lang === "en"
-    ? `Speak in a neutral British English accent, ${pace}, friendly and professional. Read the text exactly as written.`
-    : `Habla en español de España con acento peninsular neutro, ${pace === "slightly slowly and clearly" ? "un poco despacio y con claridad" : pace === "at a brisk but clear pace" ? "con ritmo ágil pero claro" : "con ritmo natural y claro"}, tono amable y profesional. Lee el texto exactamente como está escrito.`;
-}

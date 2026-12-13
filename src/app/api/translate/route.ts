@@ -1,12 +1,13 @@
 import { guard, getApiKey, fetchWithTimeout, jsonError, providerError } from "@/lib/server/guard";
 import { INTERPRETER_INSTRUCTIONS, TRANSLATION_SCHEMA } from "@/lib/server/prompts";
-import type { TranslateRequest, TranslateResponse, LangOrUnknown, Lang } from "@/lib/shared/types";
+import { GROQ_ENDPOINTS, TRANSLATE_MODEL, readQuota } from "@/lib/server/groq";
+import { interpretOutput, failedGeneration } from "@/lib/server/interpret";
+import type { TranslateRequest, TranslateResponse, Lang } from "@/lib/shared/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-const OPENAI_URL = "https://api.openai.com/v1/responses";
 const MAX_TEXT = 2000;
 
 function isLang(x: unknown): x is Lang {
@@ -32,41 +33,25 @@ function parseBody(raw: unknown): TranslateRequest | null {
   return { text, sourceHint, forced: r.forced === true && sourceHint !== "auto", context, glossary };
 }
 
-/** Extrae el texto de salida de una respuesta de la Responses API (sin SDK). */
-function extractOutputText(data: unknown): string | null {
-  if (!data || typeof data !== "object") return null;
-  const d = data as { output_text?: unknown; output?: unknown };
-  if (typeof d.output_text === "string") return d.output_text;
-  if (!Array.isArray(d.output)) return null;
-  for (const item of d.output) {
-    if (!item || typeof item !== "object") continue;
-    const content = (item as { content?: unknown }).content;
-    if (!Array.isArray(content)) continue;
-    for (const c of content) {
-      if (c && typeof c === "object" && (c as { type?: unknown }).type === "output_text") {
-        const t = (c as { text?: unknown }).text;
-        if (typeof t === "string") return t;
-      }
-    }
-  }
-  return null;
-}
-
-async function callModel(model: string, payload: string, withReasoning: boolean, signal: AbortSignal): Promise<Response> {
-  const body: Record<string, unknown> = {
-    model,
-    instructions: INTERPRETER_INSTRUCTIONS,
-    input: payload,
-    store: false,
-    max_output_tokens: 1200,
-    text: {
-      format: { type: "json_schema", name: "interpretation", strict: true, schema: TRANSLATION_SCHEMA },
+async function callModel(payload: string, signal: AbortSignal): Promise<Response> {
+  const body = {
+    model: TRANSLATE_MODEL,
+    // Razonamiento mínimo y sin devolverlo: menos latencia y menos tokens de la cuota gratuita.
+    reasoning_effort: "low",
+    include_reasoning: false,
+    temperature: 0,
+    max_completion_tokens: 1024,
+    messages: [
+      { role: "system", content: INTERPRETER_INSTRUCTIONS },
+      { role: "user", content: payload },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: { name: "interpretation", strict: true, schema: TRANSLATION_SCHEMA },
     },
   };
-  // Razonamiento "none" = mínima latencia (soportado por gpt-6-luna según la documentación).
-  if (withReasoning) body.reasoning = { effort: "none" };
   return fetchWithTimeout(
-    OPENAI_URL,
+    GROQ_ENDPOINTS.chat,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${getApiKey()}`, "Content-Type": "application/json" },
@@ -98,52 +83,25 @@ export async function POST(req: Request): Promise<Response> {
     glossary: parsed.glossary,
   });
 
-  const primary = process.env.OPENAI_TRANSLATE_MODEL || "gpt-6-luna";
-  const fallback = process.env.OPENAI_TRANSLATE_FALLBACK_MODEL || "gpt-6.1-terra";
-
   try {
-    const sig = req.signal;
-    let res = await callModel(primary, payload, true, sig);
-    if (res.status === 400) {
+    const res = await callModel(payload, req.signal);
+    const quota = readQuota(res.headers);
+    let out: string | undefined;
+    if (res.ok) {
+      const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      out = data.choices?.[0]?.message?.content;
+    } else {
       const detail = await res.text();
-      if (/reasoning/i.test(detail)) {
-        res = await callModel(primary, payload, false, sig);
-      } else {
-        return providerError(400, detail);
-      }
+      // Salida que no cumple el esquema: se aprovecha lo generado sin gastar otra petición.
+      const fg = res.status === 400 ? failedGeneration(detail) : null;
+      if (fg === null) return providerError(res.status, detail, res.headers);
+      out = fg;
     }
-    if (res.status === 404 && fallback && fallback !== primary) {
-      console.warn("[translate] modelo principal no disponible, usando", fallback);
-      res = await callModel(fallback, payload, true, sig);
-      if (res.status === 400) res = await callModel(fallback, payload, false, sig);
-    }
-    if (!res.ok) return providerError(res.status, await res.text());
-
-    const data: unknown = await res.json();
-    const out = extractOutputText(data);
     if (!out) return jsonError(502, "empty", "No he entendido la última frase.", true);
 
-    let j: Record<string, unknown>;
-    try {
-      j = JSON.parse(out) as Record<string, unknown>;
-    } catch {
-      return jsonError(502, "bad_output", "No he entendido la última frase.", true);
-    }
-    let sourceLang: LangOrUnknown = j.source_lang === "es" || j.source_lang === "en" ? j.source_lang : "unknown";
-    // Si el usuario ha forzado el idioma, se respeta siempre (modo manual / corrección).
-    if (parsed.forced && parsed.sourceHint !== "auto") sourceLang = parsed.sourceHint;
-    const unintelligible = j.unintelligible === true;
-    const translation = typeof j.translation === "string" ? j.translation.trim() : "";
-    const targetLang: Lang | "none" = sourceLang === "es" ? "en" : sourceLang === "en" ? "es" : "none";
-
-    const body: TranslateResponse = {
-      sourceLang,
-      targetLang,
-      translation: unintelligible ? "" : translation,
-      ambiguous: !parsed.forced && j.ambiguous === true,
-      unintelligible: unintelligible || !translation,
-      notes: typeof j.notes === "string" ? j.notes.slice(0, 200) : "",
-    };
+    const result = interpretOutput(out, parsed);
+    if (!result) return jsonError(502, "bad_output", "No he entendido la última frase.", true);
+    const body: TranslateResponse = { ...result, quota };
     return Response.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") {
@@ -153,3 +111,4 @@ export async function POST(req: Request): Promise<Response> {
     return jsonError(502, "network", "Se ha perdido la conexión con el servicio.", true);
   }
 }
+

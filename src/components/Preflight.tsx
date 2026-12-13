@@ -64,13 +64,11 @@ export function Preflight({
   settings,
   onChange,
   onClose,
-  onHealth,
 }: {
   ctrl: Controller;
   settings: Settings;
   onChange: (s: Settings) => void;
   onClose: () => void;
-  onHealth: (h: Health) => void;
 }) {
   const [net, setNet] = useState<{ st: Status; msg: string; health?: Health }>({ st: "idle", msg: "" });
   const [mic, setMic] = useState<{ st: Status; msg: string }>({ st: "idle", msg: "" });
@@ -90,14 +88,13 @@ export function Preflight({
       try {
         const h = await checkHealth(true);
         if (!alive) return;
-        onHealth(h);
         const bad = h.models.filter((m) => m.ok === false);
         setNet({
           st: bad.length ? "fail" : "ok",
           health: h,
           msg: bad.length
             ? bad.map((m) => `${m.role} (${m.id}): ${m.detail}`).join(" · ")
-            : `Servidor y OpenAI correctos · ${h.models.map((m) => `${m.role}: ${m.id}`).join(" · ")}`,
+            : `Servidor y Groq correctos · ${h.models.map((m) => `${m.role}: ${m.id}`).join(" · ")}`,
         });
       } catch (e) {
         if (!alive) return;
@@ -116,7 +113,7 @@ export function Preflight({
     return () => {
       alive = false;
     };
-  }, [onHealth]);
+  }, []);
 
   const testMic = async () => {
     setMic({ st: "running", msg: "Di en voz alta, a unos 40 cm: «Hola, esto es una prueba de TalkBridge»." });
@@ -191,11 +188,11 @@ export function Preflight({
       </header>
       <div className="safe-bottom flex-1 space-y-3 overflow-y-auto px-4 pt-4">
         <p className="text-[14px] text-muted">
-          Antes de empezar: sube el volumen al máximo y comprueba que el interruptor lateral de silencio no esté activado. Ninguna de estas
-          pruebas consume saldo de OpenAI.
+          Antes de empezar: sube el volumen al máximo y comprueba que el interruptor lateral de silencio no esté activado. Estas pruebas
+          no transcriben ni traducen: no gastan cuota de Groq y no tienen ningún coste.
         </p>
 
-        <Row title="1. Conexión y modelos de OpenAI" status={net.st}>
+        <Row title="1. Conexión y modelos de Groq" status={net.st}>
           {net.st === "running" ? "Comprobando servidor y modelos…" : net.msg}
         </Row>
 
@@ -248,3 +245,4 @@ export function Preflight({
     </div>
   );
 }
+

@@ -20,7 +20,8 @@ export interface MetricsSnapshot {
   discardedEcho: number;
   turns: number;
   audioSeconds: number;
-  ttsChars: number;
+  /** Peticiones enviadas a Groq desde este iPhone (reconocimiento + traducción + reintentos). */
+  groqRequests: number;
   translations: number;
 }
 
@@ -37,7 +38,7 @@ export function emptyMetrics(): MetricsSnapshot {
     discardedEcho: 0,
     turns: 0,
     audioSeconds: 0,
-    ttsChars: 0,
+    groqRequests: 0,
     translations: 0,
   };
 }
@@ -56,7 +57,11 @@ export class Metrics {
     if (typeof localStorage !== "undefined") {
       try {
         const raw = localStorage.getItem(STORAGE);
-        if (raw) this.data = { ...emptyMetrics(), ...(JSON.parse(raw) as MetricsSnapshot) };
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<MetricsSnapshot>;
+          const base = emptyMetrics();
+          this.data = { ...base, ...saved, samples: { ...base.samples, ...(saved.samples ?? {}) } };
+        }
       } catch {
         /* ignorar */
       }
@@ -69,13 +74,12 @@ export class Metrics {
     if (arr.length > MAX) arr.shift();
     this.save();
   }
-  inc(k: "errors" | "reconnects" | "retries" | "discardedNoise" | "discardedEcho" | "turns" | "translations", n = 1): void {
+  inc(k: "errors" | "reconnects" | "retries" | "discardedNoise" | "discardedEcho" | "turns" | "translations" | "groqRequests", n = 1): void {
     this.data[k] += n;
     this.save();
   }
-  addUsage(audioSeconds: number, ttsChars: number): void {
+  addUsage(audioSeconds: number): void {
     this.data.audioSeconds += audioSeconds;
-    this.data.ttsChars += ttsChars;
     this.save();
   }
   /** Mediana siempre que haya datos; p95 solo con al menos 10 muestras. */
