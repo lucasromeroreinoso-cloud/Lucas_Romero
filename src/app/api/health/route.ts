@@ -1,5 +1,5 @@
 import { guard, getApiKey, fetchWithTimeout } from "@/lib/server/guard";
-import { GROQ_ENDPOINTS, STT_MODEL, TRANSLATE_MODEL } from "@/lib/server/groq";
+import { GROQ_ENDPOINTS, STT_MODEL, STT_FALLBACK_MODEL, TRANSLATE_MODEL } from "@/lib/server/groq";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -48,8 +48,13 @@ export async function GET(req: Request): Promise<Response> {
     }
   }
   const checks: ModelCheck[] = models.map((m) => {
-    const ok = deep ? !!available?.has(m.id) : null;
-    return { ...m, ok, detail: !deep ? "" : ok ? "disponible" : error || "Modelo no disponible" };
+    if (!deep) return { ...m, ok: null, detail: "" };
+    if (available?.has(m.id)) return { ...m, ok: true, detail: "disponible" };
+    // Si la clave no tiene Whisper Large V3 pero sí Turbo, la app usa Turbo (también gratis en Groq).
+    if (m.id === STT_MODEL && available?.has(STT_FALLBACK_MODEL)) {
+      return { ...m, id: STT_FALLBACK_MODEL, ok: true, detail: "disponible (respaldo de Large V3)" };
+    }
+    return { ...m, ok: false, detail: error || "Modelo no disponible" };
   });
 
   return Response.json(

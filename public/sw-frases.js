@@ -1,6 +1,6 @@
 /* TalkBridge · Copia local de /frases.html para usarla sin cobertura.
    Solo intercepta /frases.html (primero red, si falla la copia guardada). El resto de la app no se toca. */
-const CACHE = "tb-frases-v1";
+const CACHE = "tb-frases-v2";
 const PAGE = "/frases.html";
 
 self.addEventListener("install", (e) => {

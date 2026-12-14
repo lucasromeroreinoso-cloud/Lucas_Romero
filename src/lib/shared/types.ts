@@ -21,6 +21,8 @@ export interface TranscribeResponse {
   audioSeconds: number;
   /** Cuota diaria restante de Whisper según Groq (null si Groq no la informa). */
   quota?: QuotaInfo | null;
+  /** Modelo de reconocimiento usado (whisper-large-v3 o, si no está disponible, la versión Turbo). */
+  model?: string;
 }
 
 export interface ContextTurn {

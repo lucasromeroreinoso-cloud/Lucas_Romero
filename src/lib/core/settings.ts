@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   silenceOffsetMs: 0,
   antiEchoMs: 350,
   saveQuota: true,
-  releaseMicWhileSpeaking: false,
+  releaseMicWhileSpeaking: true,
   speechRate: 1,
   volumeBoost: 1.4,
   echoCancellation: true,
@@ -48,7 +48,7 @@ export const DEFAULT_SETTINGS: Settings = {
 /** Perfiles de sensibilidad (sección 08). Valores iniciales; ajustables con silenceOffsetMs. */
 export const SENSITIVITY: Record<Sensitivity, { label: string; endSilenceMs: number; extendMs: number; maxExtensions: number }> = {
   fast: { label: "Rápido", endSilenceMs: 500, extendMs: 500, maxExtensions: 1 },
-  balanced: { label: "Equilibrado", endSilenceMs: 800, extendMs: 700, maxExtensions: 2 },
+  balanced: { label: "Equilibrado", endSilenceMs: 1050, extendMs: 700, maxExtensions: 2 },
   patient: { label: "Pausado", endSilenceMs: 1300, extendMs: 900, maxExtensions: 2 },
 };
 
@@ -57,16 +57,22 @@ export function vadTiming(s: Settings): { endSilenceMs: number; speculativeMs: n
   return { endSilenceMs: end, speculativeMs: Math.max(260, Math.round(end * 0.55)) };
 }
 
-const KEY = "tb.settings.v2";
-const PREFLIGHT_KEY = "tb.preflight.v1";
+const KEY = "tb.settings.v3";
+/** Versión anterior: se migra una vez forzando «Más volumen» (micrófono liberado al hablar). */
+const LEGACY_KEY = "tb.settings.v2";
+const PREFLIGHT_KEY = "tb.preflight.v2";
 const CODE_KEY = "tb.access.v1";
 
 export function loadSettings(): Settings {
   if (typeof localStorage === "undefined") return { ...DEFAULT_SETTINGS };
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    return sanitizeSettings(JSON.parse(raw));
+    if (raw) return sanitizeSettings(JSON.parse(raw));
+    const legacy = localStorage.getItem(LEGACY_KEY);
+    if (!legacy) return { ...DEFAULT_SETTINGS };
+    const migrated = migrateSettings(JSON.parse(legacy));
+    saveSettings(migrated);
+    return migrated;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -85,6 +91,14 @@ export function sanitizeSettings(raw: unknown): Settings {
     if (k in src && typeof src[k] === typeof DEFAULT_SETTINGS[k]) dst[k] = src[k];
   }
   return out;
+}
+
+/**
+ * Migración a v3: en iPhone, con el micrófono abierto Safari envía la voz al auricular (casi inaudible)
+ * o la corta. Por eso se activa siempre «liberar el micrófono al hablar», aunque antes estuviera desactivado.
+ */
+export function migrateSettings(raw: unknown): Settings {
+  return { ...sanitizeSettings(raw), releaseMicWhileSpeaking: true };
 }
 
 export function saveSettings(s: Settings): void {
@@ -134,3 +148,4 @@ export function glossaryList(s: Settings): string[] {
     .filter(Boolean)
     .slice(0, 30);
 }
+

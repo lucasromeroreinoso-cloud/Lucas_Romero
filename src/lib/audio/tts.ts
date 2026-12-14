@@ -20,6 +20,7 @@ export interface PlaybackResult {
 export interface PlayOptions {
   rate: number;
   boost: number;
+  systemVoice?: boolean;
   onStart?: () => void;
 }
 
@@ -28,6 +29,10 @@ const PREFERRED: Record<Lang, string[]> = {
   es: ["Mónica", "Monica", "Jorge", "Marisol", "Paulina"],
 };
 
+/** Voces «de efectos» de iOS/macOS: suenan raras o, en algunas versiones de iOS, no suenan. */
+const NOVELTY =
+  /\b(Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley|Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Junior|Ralph|Fred|Kathy)\b/i;
+
 function scoreVoice(v: SpeechSynthesisVoice, lang: Lang): number {
   const locale = LANG_LOCALE[lang].toLowerCase();
   const vl = v.lang.replace("_", "-").toLowerCase();
@@ -35,6 +40,7 @@ function scoreVoice(v: SpeechSynthesisVoice, lang: Lang): number {
   if (vl === locale) s += 100;
   else if (vl.startsWith(lang)) s += 30;
   else return -1;
+  if (NOVELTY.test(v.name)) return -1;
   if (/premium|enhanced|mejorad/i.test(v.name)) s += 20;
   const idx = PREFERRED[lang].findIndex((n) => v.name.includes(n));
   if (idx >= 0) s += 15 - idx;
@@ -77,6 +83,8 @@ export function waitForVoices(ms = 1500): Promise<number> {
 
 export class Speaker {
   private cancelCurrent: (() => void) | null = null;
+  /** Referencia fuerte a la locución en curso: si se libera, Safari puede no emitir sus eventos. */
+  private utterance: SpeechSynthesisUtterance | null = null;
   private outGain: GainNode | null = null;
   private comp: DynamicsCompressorNode | null = null;
 
@@ -91,19 +99,29 @@ export class Speaker {
     const c = this.cancelCurrent;
     this.cancelCurrent = null;
     c?.();
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        /* ignorar */
-      }
-    }
   }
 
   /** Reproduce con la voz del iPhone. */
   async play(text: string, lang: Lang, opts: PlayOptions): Promise<PlaybackResult> {
+    const hadCurrent = this.cancelCurrent !== null;
     this.stop();
-    return this.playNative(text, lang, opts);
+    const ss = typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis : null;
+    // iOS descarta en silencio una locución lanzada justo después de cancel(). Si quedaba algo en la
+    // cola (otra frase o el desbloqueo inicial), se vacía y se espera un momento antes de hablar.
+    if (ss && (hadCurrent || ss.speaking || ss.pending)) {
+      try {
+        ss.cancel();
+      } catch {
+        /* ignorar */
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    try {
+      return await this.playNative(text, lang, opts);
+    } catch {
+      this.stop();
+      return { ok: false, endReason: "error", firstAudioAt: null };
+    }
   }
 
   private playNative(text: string, lang: Lang, opts: PlayOptions): Promise<PlaybackResult> {
@@ -115,7 +133,7 @@ export class Speaker {
       const ss = window.speechSynthesis;
       const u = new SpeechSynthesisUtterance(text);
       u.lang = LANG_LOCALE[lang];
-      const v = pickVoice(lang);
+      const v = opts.systemVoice ? null : pickVoice(lang);
       if (v) u.voice = v;
       u.rate = Math.max(0.6, Math.min(1.4, opts.rate));
       u.volume = 1;
@@ -131,6 +149,7 @@ export class Speaker {
         done = true;
         clearInterval(poll);
         if (this.cancelCurrent === cancel) this.cancelCurrent = null;
+        if (this.utterance === u) this.utterance = null;
         resolve({ ok, endReason: reason, firstAudioAt: started });
       };
       const markStart = () => {
@@ -140,10 +159,13 @@ export class Speaker {
         }
       };
       u.onstart = markStart;
-      u.onend = () => finish(true, "event");
+      u.onend = () => {
+        if (started === null || performance.now() - started < 65) finish(false, "nostart");
+        else finish(true, "event");
+      };
       u.onerror = (e) => {
         const err = (e as SpeechSynthesisErrorEvent).error;
-        finish(err === "interrupted" || err === "canceled", err === "interrupted" || err === "canceled" ? "aborted" : "error");
+        finish(false, err === "interrupted" || err === "canceled" ? "aborted" : "error");
       };
       const poll = setInterval(() => {
         const now = performance.now();
@@ -155,12 +177,14 @@ export class Speaker {
             if (notSpeakingPolls >= 2) finish(true, "poll");
           } else notSpeakingPolls = 0;
         } else if (now > startDeadline) {
-          ss.cancel();
           finish(false, "nostart");
+          ss.cancel();
+          return;
         }
         if (now > hardDeadline) {
+          // Sonó pero iOS no avisó del final: cuenta como reproducida.
+          finish(started !== null && now - started > 500, "watchdog");
           ss.cancel();
-          finish(started !== null, "watchdog");
         }
       }, 200);
       const cancel = () => {
@@ -169,16 +193,21 @@ export class Speaker {
         } catch {
           /* ignorar */
         }
-        finish(true, "aborted");
+        finish(false, "aborted");
       };
       this.cancelCurrent = cancel;
+      this.utterance = u;
       // iOS: un cancel() justo antes de speak() puede dejar la cola bloqueada; resume() lo evita.
       try {
         ss.resume();
       } catch {
         /* ignorar */
       }
-      ss.speak(u);
+      try {
+        ss.speak(u);
+      } catch {
+        finish(false, "error");
+      }
     });
   }
 
@@ -215,3 +244,4 @@ export class Speaker {
     });
   }
 }
+

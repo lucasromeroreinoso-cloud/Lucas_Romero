@@ -61,7 +61,7 @@ const DAILY_429 =
   '{"error":{"message":"Rate limit reached for model `openai/gpt-oss-20b` on requests per day (RPD): Limit 1000, Used 1000, Requested 1. Please try again in 1m26.4s.","type":"requests","code":"rate_limit_exceeded"}}';
 
 test("modelos y endpoints: Whisper Large V3 Turbo y GPT-OSS 20B, solo en api.groq.com", () => {
-  assert.equal(STT_MODEL, "whisper-large-v3-turbo");
+  assert.equal(STT_MODEL, "whisper-large-v3");
   assert.equal(TRANSLATE_MODEL, "openai/gpt-oss-20b");
   for (const u of Object.values(GROQ_ENDPOINTS)) assert.ok(u.startsWith("https://api.groq.com/openai/v1/"), u);
   assert.doesNotThrow(() => assertGroqUrl(GROQ_ENDPOINTS.chat));
@@ -170,14 +170,14 @@ test("/api/transcribe: Whisper Large V3 Turbo en Groq y 429 sin otro proveedor",
   let model = "";
   const calls = mockFetch((_u, init) => {
     model = String((init?.body as FormData).get("model"));
-    return new Response(DAILY_429.replace("openai/gpt-oss-20b", "whisper-large-v3-turbo"), { status: 429 });
+    return new Response(DAILY_429.replace("openai/gpt-oss-20b", "whisper-large-v3"), { status: 429 });
   });
   const fd = new FormData();
   fd.append("audio", new Blob([new Uint8Array(4000)], { type: "audio/wav" }), "speech.wav");
   fd.append("lang", "auto");
   const res = await transcribePOST(authed(fd));
   assert.equal(res.status, 429);
-  assert.equal(model, "whisper-large-v3-turbo");
+  assert.equal(model, "whisper-large-v3");
   assert.deepEqual(calls, [GROQ_ENDPOINTS.transcriptions]);
 });
 
@@ -229,3 +229,4 @@ test("frases.html: 56 frases bilingües, sin API ni clave", () => {
   assert.ok(!/fetch\(|\/api\/|x-tb-access/.test(html));
   assert.ok(html.includes("speechSynthesis"));
 });
+

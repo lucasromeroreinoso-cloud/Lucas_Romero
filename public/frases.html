@@ -70,21 +70,22 @@ Necesito un intérprete de español.|I need a Spanish interpreter.
 ¿Dónde está la farmacia más cercana?|Where's the nearest pharmacy?`;
 const $=s=>document.querySelector(s),rows=[],groups=['Todas'];let group='Todas',voice;
 for(const line of data.split('\n')){if(line[0]==='@')groups.push(line.slice(1));else rows.push([groups.at(-1),...line.split('|')])}
-function stop(){if(voice){voice.onend=voice.onerror=null;voice=null}window.speechSynthesis?.cancel();document.querySelectorAll('.active').forEach(e=>e.classList.remove('active'))}
+function stop(){if(voice){voice.onend=voice.onerror=null;voice=null}const ss=window.speechSynthesis;let busy=false;if(ss&&(ss.speaking||ss.pending)){busy=true;ss.cancel()}document.querySelectorAll('.active').forEach(e=>e.classList.remove('active'));return busy}
 function say(a,text,lang){
  if(a.classList.contains('active')&&voice?.lang===lang){stop();$('#msg').textContent='Pausado';return}
- stop();if(!window.speechSynthesis){$('#msg').textContent='Voz no disponible. Enseña el texto.';return}
+ const busy=stop();if(!window.speechSynthesis){$('#msg').textContent='Voz no disponible. Enseña el texto.';return}
  voice=new SpeechSynthesisUtterance(text);voice.lang=lang;voice.rate=.91;
  const v=pickVoice(lang);if(v)voice.voice=v;
  a.classList.add('active');$('#msg').textContent='Toca de nuevo para detener';
  voice.onend=()=>{a.classList.remove('active');$('#msg').textContent='';voice=null};
  voice.onerror=()=>{a.classList.remove('active');$('#msg').textContent='Revisa las voces del iPhone.';voice=null};
- try{speechSynthesis.resume()}catch(e){}
- speechSynthesis.speak(voice)
+ const u=voice,go=()=>{if(voice!==u)return;try{speechSynthesis.resume()}catch(e){}speechSynthesis.speak(u)};
+ // iOS descarta una frase lanzada justo después de cancel(): si había otra sonando, se espera un momento.
+ if(busy)setTimeout(go,150);else go()
 }
 // Voz del iPhone: primero la del idioma exacto («mejorada» si está descargada), luego la local.
 function pickVoice(lang){let best=null,score=-1;for(const v of speechSynthesis.getVoices()){const l=v.lang.replace('_','-').toLowerCase();
- let s=l===lang.toLowerCase()?100:l.startsWith(lang.slice(0,2).toLowerCase())?30:-1;if(s<0)continue;
+ let s=l===lang.toLowerCase()?100:l.startsWith(lang.slice(0,2).toLowerCase())?30:-1;if(s<0||/\b(Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley|Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Junior|Ralph|Fred|Kathy)\b/i.test(v.name))continue;
  if(/premium|enhanced|mejorad/i.test(v.name))s+=20;if(v.localService)s+=5;if(s>score){score=s;best=v}}return best}
 const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 function render(){stop();const main=$('main');main.replaceChildren();for(const b of $('nav').children)b.setAttribute('aria-pressed',String(group===b.textContent));

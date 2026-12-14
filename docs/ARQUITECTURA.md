@@ -8,7 +8,7 @@ Lo que no aparece en esa documentación se indica como **no verificado**.
 
 | Pieza | Elección | Notas |
 |---|---|---|
-| Voz → texto | Groq `whisper-large-v3-turbo` · `POST https://api.groq.com/openai/v1/audio/transcriptions` | WAV 16 kHz mono, `response_format=verbose_json`, `temperature=0`. Con idioma conocido (manual/corrección) se envían `language` (ISO-639-1) y `prompt` (≤224 tokens según Groq). El idioma detectado se lee del campo `language` de la respuesta. |
+| Voz → texto | Groq `whisper-large-v3` (respaldo `whisper-large-v3-turbo` si la clave no tiene Large V3) · `POST https://api.groq.com/openai/v1/audio/transcriptions` | Si en automático detecta una lengua que no es ES/EN, repite una vez forzando la probable (románica → `es`, resto → `en`). WAV 16 kHz mono, `response_format=verbose_json`, `temperature=0`. Con idioma conocido (manual/corrección) se envían `language` (ISO-639-1) y `prompt` (≤224 tokens según Groq). El idioma detectado se lee del campo `language` de la respuesta. |
 | Traducción | Groq `openai/gpt-oss-20b` · `POST https://api.groq.com/openai/v1/chat/completions` | `response_format` JSON Schema con `strict: true` (Groq lo admite para gpt-oss-20b), `reasoning_effort: low`, `include_reasoning: false`, `temperature: 0`, `max_completion_tokens: 1024`. Si Groq devuelve 400 `json_validate_failed`, se aprovecha `failed_generation` sin hacer otra petición. |
 | Comprobación | `GET https://api.groq.com/openai/v1/models` | Solo catálogo: no genera tokens ni audio. |
 | Voz | `speechSynthesis` del iPhone (es-ES / en-GB) | Única voz. Gratis y sin red. |
@@ -37,11 +37,11 @@ y todo el código de voz neural de pago.
 iPhone (Safari / PWA)                                   Vercel (Next.js)              Groq
 ┌──────────────────────────────────────────────┐
 │ Micrófono → AudioWorklet 48→16 kHz → VAD      │
-│  → fin de frase: WAV ─────────────────────────┼──► /api/transcribe ─────► whisper-large-v3-turbo
+│  → fin de frase: WAV ─────────────────────────┼──► /api/transcribe ─────► whisper-large-v3
 │     (anticipada en pausas solo si se          │      (código acceso,
 │      desactiva «Ahorro de cuota»)             │       límites)
 │  → texto + idioma ────────────────────────────┼──► /api/translate ──────► openai/gpt-oss-20b (JSON)
-│  → voz del iPhone (speechSynthesis)           │
+│  → micro liberado + voz del iPhone            │
 │  → fin real del audio → margen antieco        │
 │  → limpieza del VAD → escuchar                │
 └──────────────────────────────────────────────┘
@@ -101,5 +101,8 @@ al modo manual. Si falla la voz, la traducción queda en pantalla.
 - La página de Groq no documenta el campo `language` en `verbose_json`; en la práctica Groq lo devuelve
   («spanish», «english»). Si faltara, el idioma lo decide el traductor a partir del texto.
 - iOS no permite escuchar con la pantalla bloqueada o en segundo plano: la app se pausa y pide un toque al volver.
-- Modo «Más volumen»: suelta el micrófono mientras habla para que iOS no use el modo llamada.
+- Modo «Más volumen» (siempre activo desde la v3 de ajustes): suelta el micrófono mientras habla para que iOS
+  no use el modo llamada. Reabrir el micrófono tras cada traducción tarda unas décimas: el interlocutor debe
+  esperar a que la app muestre «Escuchando».
+- Los cambios del AudioContext mientras habla la voz ya no la cortan (antes un «interrupted» de iOS la detenía).
 - El límite diario del servidor es por instancia; el tope real lo pone Groq (429), sin coste en el plan Free.

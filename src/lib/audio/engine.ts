@@ -100,7 +100,7 @@ export class AudioEngine {
     }
     // Desbloqueo de la síntesis de voz nativa (requiere gesto en iOS).
     try {
-      if ("speechSynthesis" in window) {
+      if ("speechSynthesis" in window && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
         const u = new SpeechSynthesisUtterance(" ");
         u.volume = 0;
         window.speechSynthesis.speak(u);
@@ -261,3 +261,4 @@ export class AudioEngine {
     }
   }
 }
+

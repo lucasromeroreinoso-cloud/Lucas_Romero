@@ -93,7 +93,8 @@ test("PCM16 en streaming con trozos de longitud impar", () => {
 test("percentiles y perfiles de sensibilidad", () => {
   assert.equal(percentile([5, 1, 3, 2, 4], 50), 3);
   assert.equal(percentile(Array.from({ length: 20 }, (_, i) => i + 1), 95), 19);
-  assert.equal(vadTiming(DEFAULT_SETTINGS).endSilenceMs, 800);
+  assert.equal(vadTiming(DEFAULT_SETTINGS).endSilenceMs, 1050);
   assert.equal(vadTiming({ ...DEFAULT_SETTINGS, sensitivity: "fast" }).endSilenceMs, 500);
   assert.equal(vadTiming({ ...DEFAULT_SETTINGS, sensitivity: "patient" }).endSilenceMs, 1300);
 });
+

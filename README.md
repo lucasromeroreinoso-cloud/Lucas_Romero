@@ -16,7 +16,7 @@ Arquitectura: [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) · Pruebas: [`docs/
 
 | Función | Servicio | Coste |
 |---|---|---|
-| Voz → texto | Groq · `whisper-large-v3-turbo` | Plan Free de Groq (sin tarjeta) |
+| Voz → texto | Groq · `whisper-large-v3` (si la clave no lo tiene: `whisper-large-v3-turbo`) | Plan Free de Groq (sin tarjeta) |
 | Traducción | Groq · `openai/gpt-oss-20b` (modelo abierto alojado en Groq) | Plan Free de Groq (sin tarjeta) |
 | Voz de la traducción | `speechSynthesis` del iPhone | Gratis, sin red |
 | Alojamiento | Vercel Hobby (`talkbridge-neon.vercel.app`) | Gratis |
@@ -33,7 +33,7 @@ cambia a otro proveedor ni a otro modelo. En *Ajustes → Diagnóstico* ves cuá
 Groq, y en la pantalla principal aparece un aviso cuando quedan pocas.
 
 Límites del plan Free publicados por Groq (página *Rate limits*, consultada el 13/12/2026):
-`whisper-large-v3-turbo` 20 peticiones/min y 2.000/día; `openai/gpt-oss-20b` 30 peticiones/min, 1.000/día y
+`whisper-large-v3` 20 peticiones/min y 2.000/día; `openai/gpt-oss-20b` 30 peticiones/min, 1.000/día y
 8.000 tokens/min. **Atención:** varias webs de terceros dicen que Groq avisó por correo de que **desde el
 14/12/2026** el plan Free baja a **10 peticiones/min y 100/día por modelo**; la página oficial aún no lo refleja.
 Si es así, cada frase traducida gasta 1 petición de cada modelo, y te quedarían unas 100 frases al día. Para
@@ -54,12 +54,24 @@ anticipada. Comprueba tus límites reales en <https://console.groq.com/settings/
 4. Abre <https://talkbridge-neon.vercel.app>, escribe tu código y haz la **Comprobación inicial**: el punto 1
    debe decir «Servidor y Groq correctos». Esa comprobación solo consulta el catálogo de modelos: no gasta cuota.
 
+## Sonido en el iPhone
+
+- Mientras habla la traducción, la app **suelta el micrófono** y pide a iOS la salida de reproducción. Con el
+  micrófono abierto, Safari manda la voz al auricular (casi no se oye) o la corta. Esta opción («Más volumen»)
+  queda activada para todos, también para quien la tenía desactivada.
+- Si una frase no suena, la app lo reintenta una vez con la voz predeterminada del sistema y, si tampoco, muestra
+  **Escuchar**: al tocarlo se reproduce dentro de tu toque, que es lo que iOS necesita para desbloquear la voz.
+- Revisa: volumen al máximo, sin auriculares Bluetooth conectados sin querer y el interruptor de silencio.
+
 ## Uso diario
 
 - Coloca el teléfono entre los dos, con el altavoz hacia tu interlocutor. Sube el volumen al máximo.
 - Pulsa **Iniciar conversación** una vez y hablad por turnos. Mientras la app habla no escucha.
 - Mucho ruido o gente que se pisa: cambia a **Manual** y usa los botones grandes.
-- Idioma equivocado: toca **Era inglés / Era español** en la tarjeta (re-traduce sin repetir la frase).
+- Idioma equivocado: toca **Era inglés / Era español** en la tarjeta (re-traduce sin repetir la frase). Si Whisper
+  confunde tu español con portugués, gallego, catalán o italiano, la app lo vuelve a transcribir como español.
+- Habla con naturalidad: el perfil Equilibrado espera ~1 s de silencio antes de cortar. Si te corta a mitad de
+  frase, usa *Pausado* en Ajustes; para un entorno muy ruidoso, el modo **Manual**.
 - Sin cobertura o sin cuota: botón **Frases** arriba a la derecha.
 - Avisa a tu interlocutor de que usas un traductor y no dictes datos confidenciales: el audio y el texto de cada
   frase se envían a Groq.

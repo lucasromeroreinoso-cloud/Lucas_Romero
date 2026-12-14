@@ -94,7 +94,7 @@ export function Preflight({
           health: h,
           msg: bad.length
             ? bad.map((m) => `${m.role} (${m.id}): ${m.detail}`).join(" · ")
-            : `Servidor y Groq correctos · ${h.models.map((m) => `${m.role}: ${m.id}`).join(" · ")}`,
+            : `Groq reconoce la clave y lista los modelos. Falta probar una frase · ${h.models.map((m) => `${m.role}: ${m.id}`).join(" · ")}`,
         });
       } catch (e) {
         if (!alive) return;
@@ -141,7 +141,7 @@ export function Preflight({
       st: "running",
       asked: true,
       msg: events
-        ? "La voz ha empezado y terminado correctamente (eventos reales de iOS). ¿Cómo se ha oído?"
+        ? "El sistema indica que terminó. ¿Has oído las dos frases por el altavoz?"
         : "La voz se ha reproducido, pero iOS no avisó del final (se usó el vigilante). ¿Cómo se ha oído?",
     });
   };
@@ -245,4 +245,5 @@ export function Preflight({
     </div>
   );
 }
+
 

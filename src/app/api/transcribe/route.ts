@@ -1,6 +1,14 @@
 import { guard, getApiKey, fetchWithTimeout, jsonError, providerError } from "@/lib/server/guard";
 import { transcribePrompt, DEFAULT_KEYWORDS } from "@/lib/server/prompts";
-import { GROQ_ENDPOINTS, STT_MODEL, readQuota } from "@/lib/server/groq";
+import {
+  GROQ_ENDPOINTS,
+  STT_MODEL,
+  STT_FALLBACK_MODEL,
+  readQuota,
+  isModelUnavailable,
+  whisperLang,
+  retryLangFor,
+} from "@/lib/server/groq";
 import type { TranscribeResponse } from "@/lib/shared/types";
 
 export const runtime = "nodejs";
@@ -27,23 +35,28 @@ function sanitizeKeywords(raw: unknown): string[] {
     .slice(0, 40);
 }
 
+/** Modelo en uso en esta instancia. Si la clave no tiene Large V3, se queda en Turbo (ambos gratis en Groq). */
+let activeModel = STT_MODEL;
+
 async function recognise(
   audio: Blob,
   langs: string[],
   keywords: string[],
   signal: AbortSignal,
+  model: string,
 ): Promise<Response> {
   const fd = new FormData();
   fd.append("file", audio, "speech.wav");
-  fd.append("model", STT_MODEL);
+  fd.append("model", model);
   fd.append("response_format", "verbose_json");
   fd.append("temperature", "0");
   // La documentación indica que el prompt debe estar en el idioma del audio: solo se envía
   // cuando el idioma es conocido (modo manual / corrección). En automático no se sesga.
   const prompt = langs.length === 1 && langs[0] ? transcribePrompt(langs[0]) : "";
   if (prompt && langs[0]) {
-    // Groq admite hasta 224 tokens de prompt; 320 caracteres quedan muy por debajo.
-    fd.append("prompt", (prompt + " " + keywords.join(", ")).slice(0, 320));
+    // Groq admite hasta 224 tokens de prompt. Se mantiene corto: listas largas de palabras
+    // hacen que Whisper las «oiga» donde no están.
+    fd.append("prompt", (prompt + " " + keywords.join(", ")).slice(0, 220));
     fd.append("language", langs[0]);
   }
   return fetchWithTimeout(
@@ -86,15 +99,40 @@ export async function POST(req: Request): Promise<Response> {
   const audioSeconds = wavSeconds(buf);
 
   try {
-    const res = await recognise(audio, langs, keywords, req.signal);
-    if (!res.ok) return providerError(res.status, await res.text(), res.headers);
+    const call = async (l: string[]): Promise<Response> => {
+      let r = await recognise(audio, l, keywords, req.signal, activeModel);
+      if (!r.ok && activeModel !== STT_FALLBACK_MODEL) {
+        const detail = await r.clone().text();
+        if (isModelUnavailable(r.status, detail)) {
+          console.warn("[transcribe]", activeModel, "no disponible; se usa", STT_FALLBACK_MODEL);
+          activeModel = STT_FALLBACK_MODEL;
+          r = await recognise(audio, l, keywords, req.signal, activeModel);
+        }
+      }
+      return r;
+    };
 
-    const data = (await res.json()) as { text?: unknown; language?: unknown };
+    const res = await call(langs);
+    if (!res.ok) return providerError(res.status, await res.text(), res.headers);
+    let data = (await res.json()) as { text?: unknown; language?: unknown };
+    let quota = readQuota(res.headers);
+    let detected = whisperLang(data.language);
+
+    // Idioma detectado distinto de español/inglés: una única nueva transcripción forzando el idioma probable.
+    const retry = langs.length > 1 ? retryLangFor(data.language) : null;
+    if (retry) {
+      const r2 = await call([retry]);
+      if (r2.ok) {
+        data = (await r2.json()) as { text?: unknown; language?: unknown };
+        quota = readQuota(r2.headers) ?? quota;
+        detected = retry;
+      }
+      // Si falla (p. ej. límite por minuto), se devuelve la primera transcripción sin idioma fiable.
+    }
+
     const text = typeof data.text === "string" ? data.text.trim() : "";
-    // verbose_json de Groq devuelve el idioma como nombre («spanish», «english») o como código.
-    const langName = String(data.language ?? "").toLowerCase();
-    const languages = ["spanish", "es"].includes(langName) ? ["es"] : ["english", "en"].includes(langName) ? ["en"] : [];
-    const body: TranscribeResponse = { text, languages, audioSeconds, quota: readQuota(res.headers) };
+    const languages = langs.length === 1 && langs[0] ? [langs[0]] : detected ? [detected] : [];
+    const body: TranscribeResponse = { text, languages, audioSeconds, quota, model: activeModel };
     return Response.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") {

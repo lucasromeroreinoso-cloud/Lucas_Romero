@@ -33,7 +33,7 @@ export interface VadConfig {
 export const DEFAULT_VAD: VadConfig = {
   endSilenceMs: 800,
   speculativeMs: 440,
-  prerollMs: 340,
+  prerollMs: 420,
   onsetMarginDb: 10,
   offsetMarginDb: 5,
   absMinDb: -58,
@@ -377,3 +377,4 @@ export class Vad {
     this.resetUtterance();
   }
 }
+

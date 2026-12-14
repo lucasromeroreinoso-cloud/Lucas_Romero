@@ -28,7 +28,9 @@ Marca cada una. Si algo falla, abre *Ajustes → Diagnóstico* y anota el estado
 
 **Preparación**
 - [ ] La app abre desde el icono de la pantalla de inicio y pide el código una sola vez.
-- [ ] *Comprobación inicial* → «Servidor y Groq correctos» con `whisper-large-v3-turbo` y `openai/gpt-oss-20b`.
+- [ ] *Comprobación inicial* → Groq reconoce la clave y lista `whisper-large-v3` (o Turbo) y `openai/gpt-oss-20b`.
+- [ ] Automático: tres frases seguidas; cada traducción **se oye por el altavoz** y luego vuelve «Escuchando».
+- [ ] Español con frase larga y pausas naturales: no corta a mitad; cifras y nombres bien escritos.
 - [ ] `/frases.html` abre sin código ni clave y lee las frases en inglés y en español.
 - [ ] Abre Frases una vez con conexión, activa el modo avión y vuelve a abrirla: sigue funcionando.
 - [ ] *Probar micrófono*: nivel > −30 dBFS hablando a 40 cm y oyes tu grabación.

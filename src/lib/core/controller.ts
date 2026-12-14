@@ -51,12 +51,14 @@ export interface Turn {
   segmented: boolean;
 }
 
-export type BannerAction = "resume_audio" | "manual" | "retry_mic" | "access" | "phrases" | "dismiss";
+export type BannerAction = "resume_audio" | "manual" | "retry_mic" | "access" | "phrases" | "replay" | "dismiss";
 export interface Banner {
   kind: "error" | "warning" | "info";
   message: string;
   action?: BannerAction;
   actionLabel?: string;
+  /** Intervención a la que se refiere la acción «replay». */
+  turnId?: string;
 }
 
 export interface View {
@@ -376,7 +378,7 @@ export class Controller {
     }
     for (const t of this.view.turns) {
       if (t.status === "transcribing" || t.status === "translating" || t.status === "speaking") {
-        const status: TurnStatus = t.status === "speaking" ? "done" : t.translation ? "text_only" : "cancelled";
+        const status: TurnStatus = t.translation ? "text_only" : "cancelled";
         this.updateTurn(t.id, { status, error: reason === "pause" ? "" : t.error });
       }
     }
@@ -703,16 +705,24 @@ export class Controller {
       rate: this.settings.speechRate,
       boost: this.settings.volumeBoost,
     };
-    if (this.settings.releaseMicWhileSpeaking) {
+    if (this.settings.releaseMicWhileSpeaking || !auto) {
       // Micrófono liberado: iOS sale del modo llamada (más volumen) y es físicamente imposible el eco.
       this.engine.stopMic();
       this.engine.setAudioSessionType("playback");
     }
-    // Solo voz del iPhone. Si falla, un único reintento con la misma voz (iOS a veces no arranca a la primera).
-    let res: PlaybackResult = await this.speaker.play(text, lang, opts);
+    if (auto && !this.engine.micActive) {
+      await new Promise(resolve => setTimeout(resolve, 180));
+      if (!this.isCurrent(sid, run)) return;
+    }
+    // Al tocar Repetir, usar inmediatamente la voz predeterminada del sistema.
+    let res: PlaybackResult = await this.speaker.play(text, lang, {...opts, systemVoice: !auto});
     if (!this.isCurrent(sid, run)) return;
-    if (!res.ok && res.endReason === "nostart") {
-      res = await this.speaker.play(text, lang, opts);
+    if (auto && !res.ok && res.firstAudioAt === null && res.endReason !== "aborted") {
+      this.engine.stopMic();
+      this.engine.setAudioSessionType("playback");
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (!this.isCurrent(sid, run)) return;
+      res = await this.speaker.play(text, lang, {...opts, systemVoice:true});
       if (!this.isCurrent(sid, run)) return;
     }
     this.t.playEndAt = performance.now();
@@ -722,18 +732,22 @@ export class Controller {
       this.metrics.add("total", res.firstAudioAt - this.t.lastVoiceAt);
       this.t.finalizeAt = 0;
     }
-    if (res.ok) {
+    if (res.ok || res.endReason === "aborted") {
+      // «aborted» = el usuario ha tocado Interrumpir: no es un error.
       this.updateTurn(turnId, { status: "done" });
       if (res.endReason === "watchdog") this.metrics.inc("errors");
     } else {
       this.metrics.inc("errors");
       this.updateTurn(turnId, { status: "text_only" });
-      const blocked = this.engine.contextState !== "running";
-      this.setBanner(
-        blocked
-          ? { kind: "warning", message: "Pulsa para recuperar el sonido.", action: "resume_audio", actionLabel: "Activar sonido" }
-          : { kind: "warning", message: "No se ha podido reproducir la voz. La traducción está en pantalla." },
-      );
+      // Un toque del usuario es lo que más ayuda a iOS a recuperar la voz: «Escuchar» la reproduce
+      // dentro de ese toque con la voz predeterminada del sistema.
+      this.setBanner({
+        kind: "warning",
+        message: "No se ha oído la traducción (está en pantalla). Toca Escuchar. Si sigue sin sonar, sube el volumen y revisa si hay auriculares Bluetooth conectados.",
+        action: "replay",
+        actionLabel: "Escuchar",
+        turnId,
+      });
     }
     await this.resumeListening(sid, run, this.settings.antiEchoMs);
   }
@@ -756,6 +770,15 @@ export class Controller {
         return;
       }
       if (!this.isCurrent(sid, run)) return;
+    }
+    if (this.engine.contextState !== "running") {
+      const resumed = await Promise.race([this.engine.resumeContext(), new Promise<boolean>(r => setTimeout(()=>r(false),1500))]);
+      if (!this.isCurrent(sid, run)) return;
+      if (!resumed) {
+        this.pause("background");
+        this.setBanner({kind:"warning",message:"Toca para reactivar el micrófono.",action:"resume_audio",actionLabel:"Activar sonido"});
+        return;
+      }
     }
     this.engine.vad.resetUtterance();
     this.engine.vad.setManual(this.settings.mode === "manual");
@@ -966,6 +989,12 @@ export class Controller {
 
   // ------------------------------------------------------------------ recuperación
   async handleBannerAction(a: BannerAction): Promise<void> {
+    if (a === "replay") {
+      const id = this.view.banner?.turnId;
+      this.patch({ banner: null });
+      if (id) await this.replay(id);
+      return;
+    }
     if (a === "resume_audio") {
       this.engine.unlockInGesture();
       const ok = await this.engine.resumeContext();
@@ -1092,12 +1121,23 @@ export class Controller {
 
   private onEngineIssue(i: EngineIssue): void {
     if (!this.sessionId) return;
-    if (i === "mic_ended") void this.recover("mic ended");
-    else if (i === "context_interrupted" || i === "context_suspended") {
-      if (this.fsm.state === "SPEAKING") this.speaker.stop();
-      this.setBanner({ kind: "warning", message: "Pulsa para recuperar el sonido.", action: "resume_audio", actionLabel: "Activar sonido" });
+    if (i === "mic_ended") {
+      void this.recover("mic ended");
+      return;
     }
+    if (i !== "context_interrupted" && i !== "context_suspended") return;
+    // Al hablar se libera el micrófono y iOS cambia la sesión de audio: el AudioContext puede quedar
+    // «interrupted» un momento. La voz del iPhone (speechSynthesis) no depende de él, así que NO se corta.
+    // Al volver a escuchar, resumeListening() lo reanuda y solo avisa si no lo consigue.
+    const listening: State[] = ["LISTENING", "MANUAL_READY", "MANUAL_RECORDING", "SPEECH_DETECTED", "WAITING_FOR_END_OF_SPEECH"];
+    if (!listening.includes(this.fsm.state)) return;
+    void this.engine.resumeContext().then((ok) => {
+      if (!ok && this.sessionId) {
+        this.setBanner({ kind: "warning", message: "Pulsa para recuperar el sonido.", action: "resume_audio", actionLabel: "Activar sonido" });
+      }
+    });
   }
+
 
   private onVisibility = (): void => {
     if (document.visibilityState === "hidden") {
@@ -1230,3 +1270,4 @@ export class Controller {
     }
   }
 }
+

@@ -14,8 +14,10 @@ export const GROQ_ENDPOINTS = {
   models: `${GROQ_BASE}/models`,
 } as const;
 
-/** Reconocimiento de voz: Whisper Large V3 Turbo en Groq. */
-export const STT_MODEL = "whisper-large-v3-turbo";
+/** Reconocimiento de voz: Whisper Large V3 en Groq (más preciso con acentos que Turbo). */
+export const STT_MODEL = "whisper-large-v3";
+/** Respaldo, también gratuito y en Groq, solo si la cuenta no tiene acceso a Large V3. */
+export const STT_FALLBACK_MODEL = "whisper-large-v3-turbo";
 /** Traducción: GPT-OSS 20B alojado en Groq. */
 export const TRANSLATE_MODEL = "openai/gpt-oss-20b";
 
@@ -63,4 +65,30 @@ export function formatWait(sec: number): string {
   }
   if (sec >= 60) return `${Math.ceil(sec / 60)} min`;
   return `${sec} s`;
+}
+
+/** ¿Groq indica que el modelo no existe o no está disponible para esta clave? */
+export function isModelUnavailable(status: number, detail: string): boolean {
+  if (status === 404) return true;
+  return status === 400 && /model_not_found|model_decommissioned|decommissioned|does not exist|do not have access/i.test(detail);
+}
+
+/** Idioma de Whisper (nombre o código) → "es" | "en" | null. */
+export function whisperLang(raw: unknown): "es" | "en" | null {
+  const l = String(raw ?? "").toLowerCase().trim();
+  if (l === "spanish" || l === "es" || l === "castilian") return "es";
+  if (l === "english" || l === "en") return "en";
+  return null;
+}
+
+/**
+ * Whisper a veces confunde el español con acento (andaluz, gallego, catalán, canario…) con otra lengua
+ * románica, y algunos acentos británicos con otra lengua. La conversación solo es ES⇄EN, así que si
+ * detecta otra lengua se vuelve a transcribir forzando la más probable de las dos.
+ */
+const ROMANCE = /^(portuguese|pt|galician|gl|catalan|ca|valencian|italian|it|french|fr|romanian|ro|moldavian|occitan|oc|latin|la|basque|eu|asturian|ast|haitian creole|ht)$/;
+export function retryLangFor(raw: unknown): "es" | "en" | null {
+  const l = String(raw ?? "").toLowerCase().trim();
+  if (!l || whisperLang(l)) return null;
+  return ROMANCE.test(l) ? "es" : "en";
 }
